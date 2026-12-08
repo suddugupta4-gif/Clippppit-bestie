@@ -37,6 +37,7 @@ const FALLBACK_ORT_VERSION = '1.31.0-dev.20260914-8d85527a0';
 const NATIVE_WORKER_FETCH = self.fetch.bind(self);
 let activeOrtVersion = FALLBACK_ORT_VERSION;
 let lastFetchFailureDetail: string | null = null;
+let sameOriginHfProxyState: 'unknown' | 'available' | 'unavailable' = 'unknown';
 
 function buildOrtCdnUrl(baseHost: 'jsdelivr' | 'unpkg', ortVersion: string, fileName: string): string {
   return baseHost === 'jsdelivr'
@@ -44,10 +45,47 @@ function buildOrtCdnUrl(baseHost: 'jsdelivr' | 'unpkg', ortVersion: string, file
     : `https://unpkg.com/onnxruntime-web@${ortVersion}/dist/${fileName}`;
 }
 
+function getHttpOrigin(): string | null {
+  try {
+    const origin = self.location?.origin;
+    if (origin && (origin.startsWith('https://') || origin.startsWith('http://'))) {
+      return origin;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function buildSameOriginHfUrl(hfUrl: string): string | null {
+  const origin = getHttpOrigin();
+  if (!origin) return null;
+  try {
+    const parsed = new URL(hfUrl);
+    if (parsed.hostname === 'huggingface.co' || parsed.hostname === 'www.huggingface.co') {
+      return `${origin}/hf${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 function getRequestUrlString(input: RequestInfo | URL): string {
   if (typeof input === 'string') return input;
   if (input instanceof URL) return input.href;
   return input.url;
+}
+
+function makeFetchRequestInput(
+  originalInput: RequestInfo | URL,
+  rawUrl: string,
+  targetUrl: string,
+): RequestInfo | URL {
+  if (typeof originalInput === 'string' || originalInput instanceof URL || targetUrl === rawUrl) {
+    return targetUrl;
+  }
+  return new Request(targetUrl, originalInput);
 }
 
 async function resilientWorkerFetch(
@@ -63,29 +101,67 @@ async function resilientWorkerFetch(
     targetUrl = buildOrtCdnUrl('jsdelivr', activeOrtVersion, `${localOrtMatch[1]}.${localOrtMatch[2]}`);
   }
 
-  // Build candidate URLs (jsDelivr -> unpkg failover for onnxruntime-web WASM/MJS)
+  // 1. Hugging Face model requests: use same-origin Cloudflare Worker `/hf/*` proxy when available
+  //    (bypasses ISP blocks on huggingface.co with zero VPN), and fall back cleanly to direct HF on other hosts.
+  const sameOriginHfUrl = buildSameOriginHfUrl(targetUrl);
+  if (sameOriginHfUrl && sameOriginHfProxyState !== 'unavailable') {
+    try {
+      const proxyRes = await NATIVE_WORKER_FETCH(
+        makeFetchRequestInput(input, rawUrl, sameOriginHfUrl),
+        init,
+      );
+      const contentType = (proxyRes.headers.get('content-type') || '').toLowerCase();
+      const isWorkerProxy =
+        proxyRes.headers.get('x-clipcraft-proxy') === '1' ||
+        (proxyRes.ok && !contentType.includes('text/html'));
+      if (isWorkerProxy) {
+        sameOriginHfProxyState = 'available';
+        if (proxyRes.status < 500) {
+          lastFetchFailureDetail = null;
+          return proxyRes;
+        }
+      } else {
+        // Static/dev host returned SPA HTML or non-proxy response -> switch permanently to direct HF
+        sameOriginHfProxyState = 'unavailable';
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      if (sameOriginHfProxyState === 'unknown') {
+        sameOriginHfProxyState = 'unavailable';
+      }
+    }
+  }
+
+  // 2. Build candidate URLs (jsDelivr -> unpkg -> same-origin /ort-cdn/* for ONNX WASM, or direct HF)
   const candidateUrls: string[] = [targetUrl];
   const jsdOrtMatch = targetUrl.match(
     /^https:\/\/cdn\.jsdelivr\.net\/npm\/onnxruntime-web@([^/]+)\/dist\/(.+)$/,
   );
   if (jsdOrtMatch) {
     candidateUrls.push(buildOrtCdnUrl('unpkg', jsdOrtMatch[1], jsdOrtMatch[2]));
+    const origin = getHttpOrigin();
+    if (origin) {
+      candidateUrls.push(`${origin}/ort-cdn/onnxruntime-web@${jsdOrtMatch[1]}/dist/${jsdOrtMatch[2]}`);
+    }
   }
 
   let lastErr: unknown = null;
   for (let urlIdx = 0; urlIdx < candidateUrls.length; urlIdx++) {
     const url = candidateUrls[urlIdx];
+    const isSameOriginOrt = url.includes('/ort-cdn/');
     const maxAttempts = url.includes('huggingface.co') || url.includes('hf.co') ? 3 : 2;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const reqInput =
-          typeof input === 'string' || input instanceof URL
-            ? url
-            : url === rawUrl
-              ? input
-              : new Request(url, input);
-        const res = await NATIVE_WORKER_FETCH(reqInput, init);
+        const res = await NATIVE_WORKER_FETCH(
+          makeFetchRequestInput(input, rawUrl, url),
+          init,
+        );
+        if (isSameOriginOrt && res.headers.get('x-clipcraft-proxy') !== '1') {
+          break;
+        }
         // Retry 5xx server glitches on Hugging Face / CDN, or fail over to next CDN
         if (res.status >= 500 && attempt + 1 < maxAttempts) {
           await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
@@ -117,7 +193,7 @@ async function resilientWorkerFetch(
     // keep raw targetUrl
   }
   const msg = lastErr instanceof Error ? lastErr.message : 'Network error';
-  lastFetchFailureDetail = `Network fetch failed from ${hostLabel} (${msg}). Check internet access or ad-blocker/VPN rules for ${hostLabel}.`;
+  lastFetchFailureDetail = `Could not reach ${hostLabel} (${msg}). Your ISP/network may be blocking ${hostLabel}; redeploy with cf-worker.js + wrangler.jsonc to auto-proxy via Cloudflare Edge, or switch DNS to 1.1.1.1.`;
   throw lastErr instanceof Error ? lastErr : new Error(lastFetchFailureDetail);
 }
 
