@@ -10,10 +10,11 @@ import {
   Scissors,
   Settings,
   SlidersHorizontal,
+  Trash2,
   Undo2,
   Upload,
 } from 'lucide-react';
-import type { HardwareMode, StudioStage } from '../types/studio';
+import type { CloudAiEngine, HardwareMode, StudioStage } from '../types/studio';
 
 interface StudioHeaderProps {
   stage: StudioStage;
@@ -21,6 +22,7 @@ interface StudioHeaderProps {
   videoName?: string;
   trimStart: number;
   trimEnd: number;
+  cloudEngine: CloudAiEngine;
   hardwareMode: HardwareMode;
   hardwareFallbackNotice?: string | null;
   canUndo: boolean;
@@ -33,6 +35,7 @@ interface StudioHeaderProps {
   onExportSrt: () => void;
   onOpenExportModal: () => void;
   onChangeVideo: () => void;
+  onDeleteClip: () => void;
 }
 
 const SHORTCUTS: Array<{ keys: string; label: string }> = [
@@ -58,6 +61,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   videoName,
   trimStart,
   trimEnd,
+  cloudEngine,
   hardwareMode,
   hardwareFallbackNotice,
   canUndo,
@@ -70,35 +74,65 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   onExportSrt,
   onOpenExportModal,
   onChangeVideo,
+  onDeleteClip,
 }) => {
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const deleteConfirmRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!showShortcuts) return;
+    if (!showShortcuts && !confirmDelete) return;
     const handleOutside = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+      if (
+        showShortcuts &&
+        popoverRef.current &&
+        !popoverRef.current.contains(e.target as Node)
+      ) {
         setShowShortcuts(false);
+      }
+      if (
+        confirmDelete &&
+        deleteConfirmRef.current &&
+        !deleteConfirmRef.current.contains(e.target as Node)
+      ) {
+        setConfirmDelete(false);
       }
     };
     window.addEventListener('mousedown', handleOutside);
     return () => window.removeEventListener('mousedown', handleOutside);
-  }, [showShortcuts]);
+  }, [showShortcuts, confirmDelete]);
 
-  const hwLabel =
-    hardwareMode === 'webgpu'
-      ? 'WebGPU Active'
-      : hardwareMode === 'wasm'
-        ? hardwareFallbackNotice
-          ? 'WASM q8 (Fallback)'
-          : 'WASM q8 Mode'
-        : 'Detecting Engine';
+  // Reset confirmation popover if clip is cleared
+  useEffect(() => {
+    if (!hasVideo) {
+      setConfirmDelete(false);
+    }
+  }, [hasVideo]);
+
+  const handleDeleteClick = () => {
+    if (hasCaptions) {
+      setConfirmDelete((prev) => !prev);
+    } else {
+      setConfirmDelete(false);
+      onDeleteClip();
+    }
+  };
+
+  const engineLabel =
+    cloudEngine === 'whisper-turbo'
+      ? 'Workers AI · Whisper Turbo'
+      : cloudEngine === 'nova-3'
+        ? 'Workers AI · Nova-3'
+        : hardwareMode === 'webgpu'
+          ? 'Offline WebGPU'
+          : 'Offline WASM q8';
 
   const activeCutDuration = Math.max(0, trimEnd - trimStart);
 
   return (
     <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#09090B]/95 px-2.5 backdrop-blur-xl sm:h-14 sm:gap-3 sm:px-4 lg:px-5">
-      {/* Zone 1: Brand + Mobile Back-to-Cut + Local Runtime Info */}
+      {/* Zone 1: Brand + Mobile Back-to-Cut + Engine Info */}
       <div className="flex min-w-0 items-center gap-2 sm:gap-3">
         {/* Mobile Back to Cut Button (< 1024px when inside Studio) */}
         {hasVideo && stage === 'editor' && (
@@ -138,18 +172,18 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             stage === 'editor' ? '2xl:flex' : 'xl:flex'
           }`}
         >
-          <span className="font-medium text-cyan-400">∞ Unlimited</span>
+          <span className="font-medium text-cyan-400">Free AI</span>
           <span aria-hidden="true">·</span>
-          <span>100% Local</span>
+          <span>Zero Keys</span>
           <span aria-hidden="true">·</span>
           <span
             className={`font-mono text-[11px] ${
               hardwareFallbackNotice ? 'text-amber-300' : 'text-zinc-300'
             }`}
-            title={hardwareFallbackNotice ?? 'Client-side ONNX Whisper runtime'}
+            title={hardwareFallbackNotice ?? 'Cloudflare Workers AI with offline browser fallback'}
             data-testid="hardware-mode"
           >
-            {hwLabel}
+            {engineLabel}
           </span>
         </div>
 
@@ -226,7 +260,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
         </nav>
       ) : null}
 
-      {/* Zone 3: Edit History + Utility Controls */}
+      {/* Zone 3: Edit History, Delete Clip & Export Controls */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {hasVideo && (
           <>
@@ -253,16 +287,77 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
               </button>
             </div>
 
+            {/* Delete Clip (with lightweight confirm popover if captions exist) */}
+            <div className="relative" ref={deleteConfirmRef}>
+              <button
+                type="button"
+                onClick={handleDeleteClick}
+                data-testid={
+                  stage === 'editor'
+                    ? 'header-delete-clip-btn'
+                    : 'header-cut-delete-btn'
+                }
+                aria-label="Delete clip"
+                title="Delete current clip and free memory"
+                className="inline-flex h-9 items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/12 px-2.5 text-xs font-semibold text-rose-300 transition-colors hover:border-rose-400/60 hover:bg-rose-500/22 hover:text-rose-200 sm:h-8 whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="sm:hidden">Delete</span>
+                <span className="hidden sm:inline">Delete Clip</span>
+              </button>
+
+              <AnimatePresence>
+                {confirmDelete && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 6, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.97 }}
+                    transition={{ duration: 0.14 }}
+                    role="dialog"
+                    aria-label="Confirm delete clip"
+                    data-testid="delete-confirm-popover"
+                    className="absolute right-0 top-10 z-50 w-60 rounded-xl border border-rose-500/35 bg-zinc-900/95 p-3 shadow-2xl backdrop-blur-xl"
+                  >
+                    <p className="text-xs font-medium text-zinc-100">
+                      Delete clip &amp; generated captions?
+                    </p>
+                    <p className="mt-1 text-[11px] text-zinc-400">
+                      Frees video memory and returns to the upload screen.
+                    </p>
+                    <div className="mt-3 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(false)}
+                        className="rounded-md border border-white/10 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-zinc-700"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDelete(false);
+                          onDeleteClip();
+                        }}
+                        data-testid="confirm-delete-clip-btn"
+                        className="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-500"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
             <button
               type="button"
               onClick={onChangeVideo}
               aria-label="Upload new video"
               title="Replace source video"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-900/80 px-2.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/20 hover:bg-zinc-800 hover:text-white sm:h-8 whitespace-nowrap"
+              className="hidden h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-900/80 px-2.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/20 hover:bg-zinc-800 hover:text-white xl:inline-flex whitespace-nowrap"
             >
               <Upload className="h-3.5 w-3.5" />
-              <span className="sm:hidden">Upload</span>
-              <span className="hidden xl:inline">New Clip</span>
+              <span>New Clip</span>
             </button>
           </>
         )}
@@ -344,7 +439,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           </motion.button>
         )}
 
-        {/* Primary CTA: Export 1080p Reel */}
+        {/* Primary CTA: Export Reel */}
         <motion.button
           whileTap={{ scale: 0.97 }}
           type="button"
@@ -354,7 +449,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
         >
           <Download className="h-3.5 w-3.5 stroke-[2.25]" />
           <span className="sm:hidden">Export</span>
-          <span className="hidden sm:inline">Export 1080p Reel</span>
+          <span className="hidden sm:inline">Export Reel</span>
         </motion.button>
       </div>
     </header>

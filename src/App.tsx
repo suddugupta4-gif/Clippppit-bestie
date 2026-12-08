@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   CaptionStyle,
+  CloudAiEngine,
   CropBox,
   ExportQuality,
   HardwareMode,
@@ -31,8 +32,10 @@ import {
   processTranscriptWords,
 } from './utils/hinglishEngine';
 import {
+  alignCloudWhisperSegmentsToWords,
   alignScriptToClipAudio,
   ANDROID_FILE_ACCESS_ERROR_MESSAGE,
+  type CloudTranscriptSegment,
   computeRmsEnvelope,
   createFallbackWaveformPeaks,
   decodeAudioWithTimeout,
@@ -44,6 +47,7 @@ import {
   formatMinuteSecond,
   isMobileOrLowRamDevice,
   isNotReadableFileError,
+  mapNovaWordsFromProofreadSegments,
   MAX_AUTO_WAVEFORM_BYTES,
   MOBILE_MAX_CLIP_SEC,
   processVocalFocusClip,
@@ -252,6 +256,11 @@ export default function App() {
       // ignore storage errors
     }
   }, [captionStyle]);
+  const [cloudEngine, setCloudEngine] = useState<CloudAiEngine>('whisper-turbo');
+  const [focusMainSpeaker, setFocusMainSpeaker] = useState<boolean>(true);
+  const [customTerms, setCustomTerms] = useState<string>('');
+  const [aiStatusNotice, setAiStatusNotice] = useState<string | null>(null);
+  const cloudAbortRef = useRef<AbortController | null>(null);
   const [whisperModel, setWhisperModel] = useState<WhisperModelId>(
     'di12355/whisper-hinglish-swift-onnx',
   );
@@ -647,8 +656,12 @@ export default function App() {
     };
   }, [isMobileLowRam, spawnWhisperWorker, terminateWhisperWorker]);
 
-  // Cancel active Whisper transcription cleanly and immediately release worker RAM
+  // Cancel active Cloud or Local Whisper transcription cleanly and release RAM
   const handleCancelTranscription = useCallback(() => {
+    if (cloudAbortRef.current) {
+      cloudAbortRef.current.abort();
+      cloudAbortRef.current = null;
+    }
     if (pendingTranscribeRef.current) {
       try {
         workerRef.current?.postMessage({
@@ -669,6 +682,62 @@ export default function App() {
       spawnWhisperWorker();
     }
   }, [isMobileLowRam, spawnWhisperWorker, terminateWhisperWorker]);
+
+  // Memory-safe Delete Clip reset (cleanly revokes ObjectURL, resets <video>, clears all buffers & returns to Stage 1A)
+  const handleDeleteClip = useCallback(() => {
+    uploadSeqRef.current += 1;
+    handleCancelTranscription();
+    exportAbortRef.current?.abort();
+
+    const v = masterVideoRef.current;
+    if (v) {
+      v.pause();
+      if (v.hasAttribute('src')) {
+        v.removeAttribute('src');
+        v.load();
+      }
+    }
+
+    if (activeVideoUrlRef.current) {
+      URL.revokeObjectURL(activeVideoUrlRef.current);
+      activeVideoUrlRef.current = null;
+    }
+    initializedVideoUrlRef.current = null;
+
+    replaceExportResult(null);
+    stopAndClearAiAudioPreview();
+    decodedAudioRef.current = null;
+    cleanedAudioRef.current = null;
+    setHasCleanedAudio(false);
+
+    setIsPlaying(false);
+    setVideoFile(null);
+    setVideoUrl(null);
+    setVideoMeta(null);
+    setClipMemoryWarning(null);
+    setUploadError(null);
+    setPlaybackNotice(null);
+    setAiStatusNotice(null);
+    setWords([]);
+    setSyncOffsetMs(0);
+    setTrimStart(0);
+    setTrimEnd(12);
+    setCurrentTime(0);
+    currentTimeRef.current = 0;
+    setWaveformPeaks(new Float32Array(320));
+    captionAnimStateRef.current = createCaptionAnimState();
+    setTranscriptionProgress({ stage: 'idle', percent: 0, message: '' });
+
+    historyRef.current = [];
+    historyIndexRef.current = -1;
+    setHistoryMeta({ index: -1, length: 0 });
+
+    if (replaceFileInputRef.current) {
+      replaceFileInputRef.current.value = '';
+    }
+
+    setStage('landing');
+  }, [handleCancelTranscription, replaceExportResult, stopAndClearAiAudioPreview]);
 
   // Load Demo Test Pattern -> enters Stage 1 (Cut Screen) by default, or Stage 2 when requested
   const handleLoadDemo = useCallback(
@@ -824,6 +893,7 @@ export default function App() {
           name: safeFile.name,
           url: objectUrl,
           file: safeFile,
+          size: safeFile.size,
           duration: 0,
           width: 1920,
           height: 1080,
@@ -1745,15 +1815,16 @@ export default function App() {
     }
   };
 
-  // Run 100% Local Exact-16kHz Audio Pipeline + Purpose-Built Hinglish/English/Hindi Whisper Worker
+  // Run 2-Stage Zero-API-Key Cloudflare Workers AI with automatic Offline Browser Whisper fallback
   const handleGenerateCaptions = async () => {
     if (!videoMeta) return;
 
-    // Stop any running Test AI Audio preview
+    // Stop any running Hear AI Audio preview
     if (isTestingAiAudio && aiAudioElRef.current) {
       aiAudioElRef.current.pause();
       setIsTestingAiAudio(false);
     }
+    setAiStatusNotice(null);
 
     const clipDur = Math.max(0.1, trimEnd - trimStart);
     if (isMobileLowRam && clipDur > MOBILE_MAX_CLIP_SEC) {
@@ -1775,7 +1846,138 @@ export default function App() {
         });
       });
 
-      // Pass the ENTIRE clean 16kHz trimmed segment directly to the Web Worker (ZERO brittle VAD slicing!)
+      const activeLang = languageMode;
+      const activeRules = slangRules;
+
+      // Primary Path: Cloudflare Workers AI (POST /api/transcribe, same origin, zero API keys)
+      if (cloudEngine !== 'local-offline' && processed.durationSec <= 65) {
+        const controller = new AbortController();
+        cloudAbortRef.current = controller;
+
+        try {
+          setTranscriptionProgress({
+            stage: 'transcribing',
+            percent: 38,
+            message:
+              cloudEngine === 'nova-3'
+                ? 'Stage 1/2: Deepgram Nova-3 + Gemma 3 Hinglish AI...'
+                : 'Stage 1/2: Whisper Large v3 Turbo + Gemma 3 Hinglish AI...',
+          });
+
+          const wavBytes = encodeWavMono16(
+            processed.samples16k,
+            WHISPER_SAMPLE_RATE,
+          );
+          const formData = new FormData();
+          formData.append(
+            'audio',
+            new Blob([wavBytes], { type: 'audio/wav' }),
+            'clip.wav',
+          );
+          formData.append('languageMode', activeLang);
+          formData.append('engine', cloudEngine);
+          formData.append('focusMainSpeaker', String(focusMainSpeaker));
+          formData.append('customTerms', customTerms.trim());
+          formData.append('cutDuration', processed.durationSec.toFixed(3));
+
+          const response = await fetch('/api/transcribe', {
+            method: 'POST',
+            body: formData,
+            signal: controller.signal,
+          });
+          cloudAbortRef.current = null;
+
+          const contentType = response.headers.get('content-type') || '';
+          if (response.ok && contentType.includes('application/json')) {
+            const data = (await response.json()) as {
+              ok?: boolean;
+              engine?: string;
+              proofreaderModel?: string | null;
+              segments?: CloudTranscriptSegment[];
+              error?: string;
+            };
+
+            if (data.ok && Array.isArray(data.segments)) {
+              setTranscriptionProgress({
+                stage: 'post_processing',
+                percent: 88,
+                message: 'Aligning words to 15ms vocal peaks...',
+              });
+
+              const alignedCloudWords =
+                data.engine === 'nova-3'
+                  ? mapNovaWordsFromProofreadSegments(
+                      data.segments,
+                      processed.durationSec,
+                    )
+                  : alignCloudWhisperSegmentsToWords(
+                      data.segments,
+                      processed.samples16k,
+                      processed.durationSec,
+                    );
+
+              const finalCloudWords = enforceMonotonicTimestamps(
+                processTranscriptWords(
+                  alignedCloudWords,
+                  activeLang,
+                  activeRules,
+                  false,
+                ),
+                processed.durationSec,
+              );
+
+              if (finalCloudWords.length === 0) {
+                setTranscriptionProgress({
+                  stage: 'error',
+                  percent: 0,
+                  message: 'No speech detected in this trimmed clip.',
+                  error:
+                    'No speech was detected in the selected 16kHz audio slice. Click "🔊 Hear AI Audio" to verify your voice is audible in this cut.',
+                });
+                return;
+              }
+
+              handleWordsChange(finalCloudWords, true);
+              const firstStart = finalCloudWords[0]?.start ?? 0;
+              const lastEnd =
+                finalCloudWords[finalCloudWords.length - 1]?.end ??
+                processed.durationSec;
+
+              setTranscriptionProgress({
+                stage: 'done',
+                percent: 100,
+                message: `✓ ${finalCloudWords.length} words synced via Cloudflare AI (${formatMinuteSecond(firstStart)} → ${formatMinuteSecond(lastEnd, true)})`,
+              });
+              return;
+            }
+          }
+
+          // Clean fallback notice for 429 quota, 503 missing binding, or static preview 404/HTML
+          if (response.status === 429) {
+            setAiStatusNotice(
+              'Cloudflare Workers AI free daily limit reached (429) — automatically switched to Offline Browser AI.',
+            );
+          } else {
+            setAiStatusNotice(
+              'Cloudflare Workers AI unavailable on this host — automatically running Offline Browser AI.',
+            );
+          }
+        } catch (cloudErr) {
+          cloudAbortRef.current = null;
+          if (cloudErr instanceof DOMException && cloudErr.name === 'AbortError') {
+            throw new Error('CANCELLED_BY_USER');
+          }
+          setAiStatusNotice(
+            'Cloudflare Workers AI unreachable (offline or network blocked) — automatically running Offline Browser AI.',
+          );
+        }
+      } else if (cloudEngine !== 'local-offline' && processed.durationSec > 65) {
+        setAiStatusNotice(
+          'Clip exceeds 65s single-pass Cloud WAV limit — running sequential 15s Offline Browser AI.',
+        );
+      }
+
+      // Fallback / Offline Browser AI Path (100% Client-Side Whisper ONNX Worker)
       if (!workerRef.current) {
         spawnWhisperWorker();
       }
@@ -1786,12 +1988,10 @@ export default function App() {
       setTranscriptionProgress({
         stage: 'loading_model',
         percent: 24,
-        message: `Prepared clean 16kHz audio (${processed.durationSec.toFixed(1)}s) — loading local Whisper ONNX...`,
+        message: `Prepared clean 16kHz audio (${processed.durationSec.toFixed(1)}s) — loading offline Whisper ONNX...`,
       });
 
       const requestId = `req-${Date.now()}`;
-      const activeLang = languageMode;
-      const activeRules = slangRules;
 
       const result = await new Promise<{
         words: WordToken[];
@@ -1833,8 +2033,6 @@ export default function App() {
         message: 'Finalizing captions & native word timestamps...',
       });
 
-      // CRITICAL: Hinglish Swift already outputs natural Romanized Hinglish directly —
-      // NEVER run Devanagari transliterator on its output!
       const finalWords = enforceMonotonicTimestamps(
         processTranscriptWords(
           result.words,
@@ -1851,7 +2049,7 @@ export default function App() {
           percent: 0,
           message: 'No speech detected in this trimmed clip.',
           error:
-            'No speech was detected in the selected 16kHz audio slice. Click "Test AI Audio (16kHz)" to verify your voice is audible in this cut.',
+            'No speech was detected in the selected 16kHz audio slice. Click "🔊 Hear AI Audio" to verify your voice is audible in this cut.',
         });
         return;
       }
@@ -1871,7 +2069,6 @@ export default function App() {
       if (err instanceof Error && err.message === 'CANCELLED_BY_USER') {
         return;
       }
-      // NEVER silently generate fake/mock captions — always show the exact real error
       const friendlyErr = isNotReadableFileError(err)
         ? ANDROID_FILE_ACCESS_ERROR_MESSAGE
         : err instanceof Error
@@ -1884,6 +2081,7 @@ export default function App() {
         error: friendlyErr,
       });
     } finally {
+      cloudAbortRef.current = null;
       // Automatic RAM Release on Mobile: immediately terminate Worker to free 100% of ONNX WASM RAM
       if (isMobileLowRam) {
         terminateWhisperWorker();
@@ -2143,6 +2341,7 @@ export default function App() {
         videoName={videoMeta?.name}
         trimStart={trimStart}
         trimEnd={trimEnd}
+        cloudEngine={cloudEngine}
         hardwareMode={hardwareMode}
         hardwareFallbackNotice={hardwareFallbackNotice}
         canUndo={historyMeta.index > 0}
@@ -2158,6 +2357,7 @@ export default function App() {
           setExportModalOpen(true);
         }}
         onChangeVideo={() => replaceFileInputRef.current?.click()}
+        onDeleteClip={handleDeleteClip}
       />
 
       {/* SINGLE Master <video> Element mounted ONCE for the entire app lifecycle (Upload -> Cut -> Studio -> Export) */}
@@ -2226,6 +2426,7 @@ export default function App() {
           timecodeRef={cutTimecodeRef}
           isDemo={videoMeta.isDemo}
           videoName={videoMeta.name}
+          videoSize={videoMeta.size}
           videoWidth={videoMeta.width}
           videoHeight={videoMeta.height}
           duration={videoMeta.duration}
@@ -2246,6 +2447,8 @@ export default function App() {
           onPlaybackRateChange={setPlaybackRate}
           playbackNotice={playbackNotice}
           onProceedToEditor={() => handleSwitchStage('editor')}
+          onDeleteClip={handleDeleteClip}
+          onReplaceClip={() => replaceFileInputRef.current?.click()}
         />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -2314,6 +2517,13 @@ export default function App() {
               }
             >
               <RightInspector
+                cloudEngine={cloudEngine}
+                onCloudEngineChange={setCloudEngine}
+                focusMainSpeaker={focusMainSpeaker}
+                onFocusMainSpeakerChange={setFocusMainSpeaker}
+                customTerms={customTerms}
+                onCustomTermsChange={setCustomTerms}
+                aiStatusNotice={aiStatusNotice}
                 whisperModel={whisperModel}
                 activeLoadedModelId={activeLoadedModelId}
                 onWhisperModelChange={setWhisperModel}

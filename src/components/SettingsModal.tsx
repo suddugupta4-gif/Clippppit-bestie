@@ -53,7 +53,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Studio Engine Settings
                 </h2>
                 <p className="text-xs text-zinc-400">
-                  100% Client-Side Whisper AI Runtime &amp; Browser Cache
+                  Cloudflare Workers AI + Offline Browser Whisper Cache
                 </p>
               </div>
               <button
@@ -67,21 +67,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="space-y-4">
-              {/* Local Hardware Acceleration */}
+              {/* Workers AI + Local Fallback */}
               <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-3.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
                     <Cpu className="h-4 w-4 text-cyan-400" />
-                    <span>Local Whisper Runtime</span>
+                    <span>Zero-API-Key AI Engine</span>
                   </div>
                   <span className="font-mono text-[11px] text-cyan-400">
-                    {hardwareMode === 'webgpu' ? 'WebGPU Active' : 'WASM q8 CPU'}
+                    {hardwareMode === 'webgpu' ? 'Workers AI / WebGPU' : 'Workers AI / WASM'}
                   </span>
                 </div>
                 <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-400">
-                  Runs quantized Whisper ONNX models in a dedicated Web Worker
-                  with automatic WebGPU → WASM q8 fallback, zero API keys, and
-                  zero usage caps.
+                  Uses Cloudflare Workers native AI binding for 2-stage Hinglish
+                  captions, with automatic offline browser Whisper ONNX fallback
+                  when offline or daily free Neurons are reached.
                 </p>
                 {hardwareFallbackNotice && (
                   <p className="mt-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
@@ -90,21 +90,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </div>
 
-              {/* 100% Local Privacy Architecture */}
+              {/* Client-Side Video Engine */}
               <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-3.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
                     <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                    <span>Zero-Upload Static Architecture</span>
+                    <span>Zero-Render-Farm Video Engine</span>
                   </div>
                   <span className="font-mono text-[11px] text-emerald-400">
                     Private
                   </span>
                 </div>
                 <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-400">
-                  Your clips, audio tracks, and 1080p renders never leave your
-                  device. Everything runs locally via Web Audio API, HTML5
-                  Canvas, and MediaRecorder.
+                  Full video files and 1080p renders stay locally on your device
+                  using HTML5 Canvas and MediaRecorder—only trimmed 16kHz audio is
+                  sent to Workers AI when Cloud AI is active.
                 </p>
               </div>
 

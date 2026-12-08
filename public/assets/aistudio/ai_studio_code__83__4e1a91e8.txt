@@ -1,0 +1,127 @@
+Build a flagship, ZERO-LAG, 100% FREE, ZERO-API-KEY AI Video Clipping & Vertical 9:16 Reel Studio web app ("ClipCraft Studio") hosted on Cloudflare Workers—specifically engineered for Hindi, Hinglish (Hindi + English), and English streamers and short-form creators.
+
+CRITICAL ARCHITECTURE RULES (ZERO API KEYS, ZERO EXTRA ENV VARS, ZERO CRASHES):
+1. ZERO EXTERNAL API KEYS & ZERO EXTRA ENV VARS: Do NOT use Gemini API keys, OpenAI keys, ElevenLabs keys, or custom env variables (`VITE_API_URL`, `STT_MODEL`, etc.). Use ONLY Cloudflare Workers' single native Workers AI binding (`"ai": { "binding": "AI" }` in `wrangler.jsonc` / `wrangler.toml`) on `POST /api/transcribe` (same origin), with clean automatic fallback to offline local browser AI (`@huggingface/transformers` v3) if offline or daily free quota (429) is reached.
+2. SINGLE `<video>` ELEMENT ARCHITECTURE (FIXES STALLING & `MEDIA_ELEMENT_ERROR: Code 4`):
+   - Mount EXACTLY ONE `<video ref={masterVideoRef}>` element in top-level `App.tsx` for the entire app lifecycle (Cut Screen, Source Cropper, 9:16 Live Canvas Preview, AND Final Export all read from this SAME decoded `<video>`). NEVER mount a 2nd `<video>` or create a hidden export `<video>`!
+   - NEVER set `crossOrigin="anonymous"` on local `blob:` URLs.
+   - NEVER attach `createMediaElementSource()` to the preview `<video>` during normal playback (let it play native browser audio directly).
+   - **Android `NotReadableError` Fix:** Inside `handleFileUpload`, BEFORE clearing `e.target.value = ''`, immediately copy `selectedFile` into a browser-owned in-memory `Blob`/`File` (`const safeBlob = new Blob([await selectedFile.arrayBuffer()], { type: selectedFile.type || 'video/mp4' })`) and create `videoUrl = URL.createObjectURL(safeBlob)`. ONLY revoke `videoUrl` inside `handleDeleteClip` or when replacing with a new file—NEVER inside a React `useEffect` cleanup!
+3. ZERO-LAG 60FPS ENGINE:
+   - NEVER call React `setState` inside `requestAnimationFrame` or `onTimeUpdate`! Keep live playback time, playhead position, and spring animation states inside `useRef`, updating the `<canvas>`, playhead bar, and timecode DOM ref directly at 60fps.
+   - Render live Phone Preview `<canvas>` at fast `540x960` and scale cleanly (`canvasWidth / 540`) to `720x1280` (mobile default) or `1080x1920` (PC default) during Export.
+   - Do NOT use `FFmpeg.wasm` (avoids SharedArrayBuffer/COOP-COEP crashes and mobile memory limits).
+4. MODULAR STRUCTURE: Cleanly split into `src/worker.ts` (Cloudflare Worker + `/api/transcribe`), `wrangler.jsonc`, `src/utils/audioProcessor.ts`, `src/utils/canvasRenderer.ts`, `src/utils/videoExporter.ts`, `src/workers/whisperWorker.ts` (offline fallback), and focused React components.
+
+---
+
+### 1. COMPLETE 2-STEP WORKFLOW + MEMORY-SAFE DELETE CLIP OPTION
+Design a dark glassmorphism studio (`#09090B` background, `bg-zinc-900/80 backdrop-blur-xl border-white/10`, cyan `#06B6D4` + violet `#8B5CF6` accents, `Inter` + `JetBrains Mono` fonts, `framer-motion` micro-interactions, `lucide-react` icons) with 3 smooth stages (`'upload' | 'cut' | 'dashboard'`):
+
+1. **Stage 1A — Upload / Select Clip (`stage === 'upload'`):**
+   - Sleek drag-and-drop video uploader (MP4, MOV, WebM) with feature badges (`Free Cloudflare AI`, `Hinglish + English`, `60s Full Sync`, `8 AE Animations`).
+   - Show brief `"Preparing clip..."` indicator while caching the Android-safe `safeBlob`, then automatically transition to Stage 1B.
+
+2. **Stage 1B — Dedicated Clip Cut Screen (`stage === 'cut'`):**
+   - **Selected Clip Bar with Delete Option:** Shows filename, file size, and full duration, with a prominent red-tinted **"Delete Clip"** button (`Trash2` icon) + **"Replace Clip"** button right beside it.
+   - **Full Duration Fix:** Wait for `loadedmetadata` (`Number.isFinite(video.duration) && video.duration > 0`) and ALWAYS initialize `trimStart = 0` and `trimEnd = video.duration` (FULL clip by default, never capped at 15s!).
+   - Displays the single `<video>` player (`playsInline`, `preload="auto"`) with Play/Pause (`Space`), `±1 Frame` stepping, speed (`0.5x / 1x / 1.5x`), and **Loop Cut Segment** toggle (ON by default, strictly guarding loop checks so playback never gets stuck).
+   - **Non-Blocking Audio Waveform Trimmer:** Decodes downsampled waveform peaks asynchronously (with instant fallback bar for >80MB files so playback starts immediately). Includes draggable **Cyan Start Handle**, **Violet End Handle**, draggable **highlighted middle bar** (slides the whole selected window smoothly), click-to-seek waveform, Zoom (`1x–6x`), editable `MM:SS.ms` inputs, quick presets (`15s`, `30s`, `60s`, `Full`, `Set In [I]`, `Set Out [O]`), and glowing **"Continue to 9:16 Studio →"** CTA.
+
+3. **Stage 2 — 9:16 Editing Dashboard (`stage === 'dashboard'`):**
+   - Locked strictly to `[trimStart, trimEnd]` (displayed as `00:00.0 / cutDuration`). On entering Dashboard, immediately seek `masterVideo.currentTime = trimStart` and render frame 1 onto the 9:16 preview `<canvas>` immediately (never black/empty!).
+   - **Top Header Bar:** `← Re-Cut Clip`, Active Cut pill (`00:04.2 → 00:54.2 • 50.0s`), red-tinted **"Delete Clip"** (`Trash2`) button (with lightweight confirmation popover if captions exist), Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`), Keyboard Shortcuts (`?`), **"Export .SRT"**, and gradient **"Export Reel"** CTA.
+   - **Clean Delete Reset (`handleDeleteClip`):** Pauses `masterVideoRef.current`, calls `removeAttribute('src')` + `load()`, revokes `videoUrl`, wipes `videoFile`, captions, waveform, audio cache, trim points, resets file `<input>` value to `""`, and returns cleanly to Stage 1A with zero memory leaks.
+
+---
+
+### 2. ACCURATE PC & MOBILE RESPONSIVE LAYOUT + PRECISION FACECAM/CLIP CROPPER
+- **Normalized `0..1` Crop Coordinates + `ResizeObserver`:**
+  - Store `FACECAM` (Cyan) and `CLIP` (Violet) rectangles in normalized `0..1` percentages so resizing the window NEVER shifts crops.
+  - Wrap the source `<video>` in an exact aspect-ratio container (`aspectRatio: videoWidth / videoHeight`) so crop boxes align 1:1 with zero black-bar offset.
+  - Support full **Pointer Events (`onPointerDown/Move/Up`, `setPointerCapture`, `touch-action: none`)** for silky mouse AND mobile touch dragging, 8 resize handles, Rule-of-Thirds grid while dragging, magnetic 8px edge/center snapping, Aspect Ratio Lock toggle, and `"cover"` center-crop `drawImage` math (faces & gameplay NEVER stretch!).
+  - **4 Pro Vertical Layouts:** `50/50 Split` (default), `38/62 Split`, `Floating Rounded PiP Cam` (full 9:16 gameplay + rounded top-center facecam with subtle border/shadow), and `Full Reel Clip`, plus Seam Divider (`None`, `Clean Black 4px`, `Subtle Neon Glow`).
+- **Desktop PC Layout (`>= 1024px`):** `h-dvh flex flex-col overflow-hidden` 3-column studio:
+  - Left (`w-[35%] min-w-[300px]`): Source Video Cropper + Layout Presets.
+  - Center (`flex-1 flex flex-col items-center justify-center`): Realistic thin-bezel **9:16 Phone Preview** sized accurately via `h-[calc(100dvh-195px)] max-h-[660px] min-h-[380px] aspect-[9/16] w-auto` + **Reels/Shorts/TikTok Safe-Zone Overlay** toggle (preview-only) + Play/Loop/Scrubber bar.
+  - Right (`w-[370px] xl:w-[410px] overflow-y-auto`): 3 crisp tabs (`AI Captions`, `Edit Words`, `Style & FX`).
+- **Mobile Phone Layout (`< 1024px`):** `w-full max-w-full overflow-x-hidden` (ZERO right-edge clipping on 360px screens!):
+  - Compact sticky top header (`← Cut`, `Delete`, `Export`).
+  - Centered accurately proportioned **9:16 Phone Preview** (`h-[42dvh] max-h-[400px] aspect-[9/16] mx-auto`) + Play/Scrubber bar directly below.
+  - Clean **4-Tab Mobile Bottom Dock** (`Crop/Cam`, `AI Captions`, `Edit Words`, `Style & FX`) with properly spaced, scrollable controls (`min-h-[44px]` touch targets, zero overlapping/clipped buttons). When switching away from `Crop/Cam` on mobile, keep the single `<video>` mounted at `position: fixed; width: 1px; height: 1px; opacity: 0.001; pointer-events: none` (NEVER `display: none` or unmount so Android keeps its hardware decoder alive!).
+
+---
+
+### 3. 2-STAGE FREE CLOUDFLARE WORKERS AI CAPTION PIPELINE (NEAR-100% HINGLISH & ENGLISH ACCURACY, UP TO 60s)
+
+#### Backend Cloudflare Worker (`src/worker.ts` + `wrangler.jsonc` with `"ai": { "binding": "AI" }`)
+Serve static assets from `env.ASSETS` and handle `POST /api/transcribe` using ONLY `env.AI.run(...)`:
+- Accept FormData: `audio` (16kHz mono WAV up to 60s), `languageMode` (`'hinglish' | 'english' | 'hindi'`), `engine` (`'whisper-turbo' | 'nova-3'`), `focusMainSpeaker` (`'true' | 'false'`), `customTerms`, and `cutDuration`.
+- **STAGE 1 — GPU SPEECH-TO-TEXT:**
+  1. **Default (`whisper-turbo`) — `@cf/openai/whisper-large-v3-turbo` (~120 free 60s clips/day):**
+     - Convert WAV bytes to Base64 in safe 32KB chunks (no stack overflow on 60s files!).
+     - Call:
+       ```ts
+       await env.AI.run("@cf/openai/whisper-large-v3-turbo", {
+         audio: base64Audio,
+         task: "transcribe",
+         language: languageMode === "english" ? "en" : "hi", // "hi" hears Indian Hinglish accurately without corrupting Hindi into wrong English words
+         vad_filter: true,
+         hallucination_silence_threshold: 1.5,
+         beam_size: 5,
+         condition_on_previous_text: false,
+         no_speech_threshold: 0.6,
+         compression_ratio_threshold: 2.4,
+         log_prob_threshold: -1,
+         initial_prompt: buildContextPrompt(languageMode, customTerms),
+       });
+       ```
+     - Parse `res.segments` (fallback to `res.vtt`) into `[{ id, start, end, text, avgLogProb }]`, filtering out `[Music]`, `(Music)`, `♪`, `[BLANK_AUDIO]`.
+  2. **Pro Noisy Audio & Native Word Sync (`nova-3`) — `@cf/deepgram/nova-3`:**
+     - Call `env.AI.run("@cf/deepgram/nova-3", { audio: { body: audioFile.stream(), contentType: "audio/wav" }, language: languageMode === "english" ? "en" : "multi", smart_format: true, punctuate: true, diarize: true, filler_words: false, ...(customTerms ? { keyterm: customTerms } : {}) })`.
+     - Extract native millisecond words (`start`, `end`, `word`, `confidence`, `speaker`). When `focusMainSpeaker === 'true'` and multiple speakers exist, prioritize the dominant speaker (streamer).
+- **STAGE 2 — MULTILINGUAL AI HINGLISH PROOFREADER & ROMANIZER:**
+  - Run **`@cf/google/gemma-3-12b-it`** (Google's 140-language model — top-tier Hindi/Devanagari → natural Romanized Hinglish accuracy!), with automatic fallback to **`@cf/meta/llama-3.3-70b-instruct-fp8-fast`**.
+  - Strictly grounded prompt (`temperature: 0.1`):
+    - NEVER invent or paraphrase spoken meaning; ONLY fix phonetic ASR errors using full clip context & `customTerms` (`"bye"` → `"Bhai"`, `"peach"` → `"piche"`, `"head short"` → `"headshot"`, `"bg me"` → `"BGMI"`, `"o p"` → `"OP"`).
+    - In `hinglish` mode: convert EVERY Devanagari Hindi word into crisp, natural viral Reel **Romanized Hinglish** (`"Bhai yeh kya clutch mara yaar!"`) while keeping English words accurate—ZERO Devanagari output in `hinglish` mode!
+    - In `english` mode: crisp English spelling & punctuation. In `hindi` mode: clean Devanagari + English gaming terms.
+    - Return `""` for hallucinated background noise segments and output strict JSON `{ "segments": [{ "id": number, "text": string }] }` (with safe markdown-fence JSON extraction and fallback to Stage 1 raw text if parsing ever fails).
+
+#### Frontend Audio Extraction, Pinpoint Word Sync & Accuracy Tools
+- **Exact 16,000 Hz WAV Extraction (`src/utils/audioProcessor.ts`):** Slice ONLY `[trimStart, trimEnd]` (up to 60s) from `safeFile`, ALWAYS resample via `OfflineAudioContext(1, Math.round(cutDuration * 16000), 16000)`, apply ONLY gentle `80Hz` high-pass rumble cut + `+2.5dB` vocal clarity at `2500Hz` + safe peak normalize (`0.92`) — NEVER harsh filters that delete consonants! Also compute a 15ms RMS vocal energy curve and provide a **"🔊 Hear AI Audio"** diagnostic button.
+- **Exact Word-Level Audio Sync:**
+  - Keep native millisecond word timestamps for Nova-3.
+  - For Whisper segments, align proofread words inside `[start, end]` using the **15ms Vocal-Peak Forced Aligner** (trims leading/trailing silence, anchors internal pauses `>= 120ms`, weights durations by syllable count, min `110ms`/word) + vocal-onset micro-snap!
+  - Always match captions in `canvasRenderer.ts` using `relativeTime = Math.max(0, masterVideo.currentTime - trimStart) + (syncOffsetMs / 1000)`.
+- **Zero-Downtime Fallback & Instant Script Sync:**
+  - If `/api/transcribe` is offline (e.g., local preview) or returns `429` (daily 10,000 free Neurons reached), seamlessly fall back to the local in-browser Worker (`di12355/whisper-hinglish-swift-onnx` with `dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' }`, sequential 15s windows up to 60s, single-thread WASM on mobile). Never return fake/mock captions!
+  - Include an **Instant Script Auto-Sync** sub-tab (paste exact Hinglish script → auto-syncs to 15ms vocal peaks in 0.1s).
+- **100% Accuracy Word Editor (`Edit Words` Tab):**
+  - **Confidence Spotter:** Subtly underline low-confidence words (`confidence < 0.78` or `avgLogProb < -0.65`) in amber with a `"X words to double-check"` badge.
+  - Inline click-to-edit any word, delete word/phrase, toggle word emphasis color, per-word **`-50ms` / `+50ms`** nudge, **`Remove Fillers`**, **`Fix Capitalization`**, **`Find & Replace`**, Global Audio Sync slider (`-400ms` to `+400ms`), and `localStorage`-saved **Custom Streamer Slang / Auto-Replace Rules**.
+
+---
+
+### 4. 8 REAL AFTER EFFECTS (AE) 60FPS MOTION-GRAPHICS CAPTIONS (`src/utils/canvasRenderer.ts`)
+Preload 6 viral Google Fonts (`Montserrat` 900, `Anton`, `Poppins` 800, `Rubik` 900, `Oswald` 700, `Bangers`) via `document.fonts.ready`. Use **smart pause-aware phrase grouping** (new line on `>= 0.35s` pause or `.?!`, respecting `1–4` Words Per Line), **60ms smooth phrase fade-in/out**, and **Auto-Fit Width Protection** (`86%` max canvas width so text NEVER clips off-screen):
+1. **AE Elastic Pop + Motion Blur (Default):** `easeOutBack` elastic overshoot (`0.65x → 1.22x → 1.04x`) + 2-pass directional motion-blur ghost trail + outer neon glow.
+2. **AE Mask Slide-Up Reveal:** Words glide smoothly up out of a horizontal `ctx.clip()` track-matte using `easeOutExpo`.
+3. **AE Viral Impact (Gaming / MrBeast):** Active word bursts `1.28x` with 3-frame micro-shake (`±2.5px`), playful slight tilt (`±2.5°`), dual-layer outline (`lineJoin = 'round'`), and 3D extruded shadow.
+4. **AE Neon Glow Pill (Fluid Morph):** Smoothly gliding (`lerp` X & width) glowing rounded neon pill behind the spoken word.
+5. **AE Karaoke Wipe Fill:** Pixel-exact left-to-right color sweep across the active word.
+6. **Rapid-Fire 1-Word Hero Pop:** Massive single-word center focus with punchy zoom + subtle radial glow.
+7. **Clean Glass Creator Box:** Translucent frosted dark rounded card (`rgba(10,10,15,0.68)`) behind crisp kinetic words.
+8. **Dual-Color Alternating Hype:** Alternates every active word between two vibrant neon accent colors with crisp spring pop.
+
+- **Direct On-Preview Caption Dragging:** Drag captions vertically right on the 9:16 Phone Preview (snaps at 50% dead center with subtle guide line) + Y-Position slider.
+- **Pro FX Controls:** Kinetic Italic Slant (`-7°`), Active Word Neon Underline, 3D Extruded Shadow, Neon Glow Bloom, Auto-Hype Word Coloring, Auto-Emoji Pop (`🔥 🎯 👑 😂 💀 🙌`), Creator `@Handle` Watermark, and **Save My Style Preset** (`localStorage`).
+
+---
+
+### 5. BULLETPROOF UNLIMITED VIDEO EXPORT (`src/utils/videoExporter.ts`)
+- Reuse `masterVideoRef.current` directly (NEVER create a 2nd `<video>` element → ZERO `MEDIA_ELEMENT_ERROR Code 4`!).
+- Pause preview RAF, seek cleanly to `trimStart`, capture audio via `masterVideo.captureStream()` (with a singleton `WeakMap` AudioContext fallback created at most once per video element so 2nd/3rd exports NEVER crash!), combine with offscreen `exportCanvas.captureStream(30)` (`720x1280` 6Mbps default on mobile, `1080x1920` 10Mbps default on PC — user selectable), and record with `MediaRecorder` (`video/mp4;codecs=avc1,mp4a` → `video/mp4` → `video/webm;codecs=vp9,opus` → `video/webm`).
+- Show a sleek Export Modal with live progress ring (`0% → 100%`), Cancel button, mini **Preview Exported Video** player upon completion, direct file Download, and 1-click **Download `.SRT`**.
+
+Ensure clean TypeScript types with zero compile errors, clean `vite.config.ts` (`worker: { format: 'es' }`), and smooth end-to-end PC + Mobile operation.

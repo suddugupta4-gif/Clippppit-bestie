@@ -38,6 +38,10 @@ export interface WordToken {
   emphasized?: boolean;
   /** Optional custom highlight color override */
   customColor?: string;
+  /** Native word confidence [0..1] (e.g. Deepgram Nova-3) for Confidence Spotter */
+  confidence?: number;
+  /** Segment average log-probability (Whisper) for Confidence Spotter */
+  avgLogProb?: number;
 }
 
 export interface CaptionPhrase {
@@ -100,6 +104,8 @@ export interface CaptionStyle {
 }
 
 export type LanguageMode = 'hinglish' | 'english' | 'hindi';
+
+export type CloudAiEngine = 'whisper-turbo' | 'nova-3' | 'local-offline';
 
 export type WhisperModelId =
   | 'di12355/whisper-hinglish-swift-onnx'
@@ -165,6 +171,7 @@ export interface VideoSourceMeta {
   url: string;
   file?: File;
   blob?: Blob;
+  size?: number;
   duration: number;
   width: number;
   height: number;

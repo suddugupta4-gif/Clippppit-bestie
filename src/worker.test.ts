@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker, {
+  arrayBufferToBase64Chunked,
+  buildContextPrompt,
+  extractJsonSegments,
+  extractNovaSegments,
+  parseVttSegments,
+  parseWhisperSegments,
+  selectDominantSpeakerWords,
+} from './worker';
+
+test('arrayBufferToBase64Chunked encodes >64KB WAV buffers without call-stack overflow', () => {
+  const bytes = new Uint8Array(96_000);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = i & 0xff;
+  }
+  const b64 = arrayBufferToBase64Chunked(bytes.buffer);
+  const roundTrip = Buffer.from(b64, 'base64');
+  assert.equal(roundTrip.length, bytes.length);
+  assert.equal(roundTrip[0], 0);
+  assert.equal(roundTrip[255], 255);
+  assert.equal(roundTrip[95_999], bytes[95_999]);
+});
+
+test('parseWhisperSegments filters non-speech tags and falls back to VTT cleanly', () => {
+  const segs = parseWhisperSegments(
+    {
+      segments: [
+        { id: 0, start: 0.0, end: 0.5, text: ' [Music] ', avg_logprob: -0.9 },
+        { id: 1, start: 0.6, end: 2.4, text: 'भाई ये क्या क्लच मारा', avg_logprob: -0.35 },
+        { id: 2, start: 2.5, end: 3.1, text: '(Music) ♪ [BLANK_AUDIO]', avg_logprob: -1.1 },
+      ],
+    },
+    10.0,
+  );
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].text, 'भाई ये क्या क्लच मारा');
+  assert.equal(segs[0].avgLogProb, -0.35);
+
+  const vttSegs = parseVttSegments(
+    'WEBVTT\n\n00:00.500 --> 00:02.100\nBhai dekho\n\n00:02.200 --> 00:03.000\n[Music]\n',
+  );
+  assert.equal(vttSegs.length, 1);
+  assert.equal(vttSegs[0].start, 0.5);
+  assert.equal(vttSegs[0].end, 2.1);
+  assert.equal(vttSegs[0].text, 'Bhai dekho');
+});
+
+test('extractJsonSegments strips markdown fences safely and handles invalid JSON gracefully', () => {
+  const fenced = 'Here you go:\n```json\n{"segments":[{"id":0,"text":"Bhai OP clutch!"},{"id":1,"text":""}]}\n```';
+  const parsed = extractJsonSegments(fenced);
+  assert.deepEqual(parsed, [
+    { id: 0, text: 'Bhai OP clutch!' },
+    { id: 1, text: '' },
+  ]);
+  assert.equal(extractJsonSegments('not valid json at all'), null);
+});
+
+test('selectDominantSpeakerWords & extractNovaSegments prioritize main streamer voice when diarized', () => {
+  const words = [
+    { word: 'Bhai', start: 0.2, end: 0.6, speaker: 0, confidence: 0.94 },
+    { word: 'clutch', start: 0.65, end: 1.1, speaker: 0, confidence: 0.91 },
+    { word: 'dekho', start: 1.15, end: 1.6, speaker: 0, confidence: 0.89 },
+    { word: 'background', start: 1.8, end: 2.0, speaker: 1, confidence: 0.52 },
+  ];
+  const dominantOnly = selectDominantSpeakerWords(words, true);
+  assert.deepEqual(
+    dominantOnly.map((w) => w.word),
+    ['Bhai', 'clutch', 'dekho'],
+  );
+
+  const keepAll = selectDominantSpeakerWords(words, false);
+  assert.equal(keepAll.length, 4);
+
+  const novaSegs = extractNovaSegments(
+    {
+      results: {
+        channels: [
+          {
+            alternatives: [
+              {
+                words,
+              },
+            ],
+          },
+        ],
+      },
+    },
+    true,
+    5.0,
+  );
+  assert.equal(novaSegs.length, 1);
+  assert.equal(novaSegs[0].text, 'Bhai clutch dekho');
+  assert.equal(novaSegs[0].words?.length, 3);
+});
+
+test('buildContextPrompt includes language context and customTerms', () => {
+  const prompt = buildContextPrompt('hinglish', 'Scout, BGMI, Mortal');
+  assert.ok(prompt.includes('Hinglish'));
+  assert.ok(prompt.includes('Scout, BGMI, Mortal'));
+});
+
+test('POST /api/transcribe runs Whisper Turbo + Gemma 3 Hinglish proofreader and returns 429 on quota exceeded', async () => {
+  const wavBlob = new Blob([new Uint8Array(128)], { type: 'audio/wav' });
+  const form = new FormData();
+  form.append('audio', wavBlob, 'clip.wav');
+  form.append('languageMode', 'hinglish');
+  form.append('engine', 'whisper-turbo');
+  form.append('customTerms', 'BGMI, headshot');
+  form.append('cutDuration', '6.0');
+
+  const req = new Request('https://clipcraft.workers.dev/api/transcribe', {
+    method: 'POST',
+    body: form,
+  });
+
+  const calledModels: string[] = [];
+  const res = await worker.fetch(req, {
+    AI: {
+      run: async (model: string) => {
+        calledModels.push(model);
+        if (model === '@cf/openai/whisper-large-v3-turbo') {
+          return {
+            segments: [
+              { id: 0, start: 0.4, end: 2.6, text: 'भाई ये हेड शॉट देखा', avg_logprob: -0.4 },
+            ],
+          };
+        }
+        return {
+          response: '```json\n{"segments":[{"id":0,"text":"Bhai yeh headshot dekha!"}]}\n```',
+        };
+      },
+    },
+  });
+
+  assert.equal(res.status, 200);
+  const data = (await res.json()) as {
+    ok: boolean;
+    segments: Array<{ id: number; text: string }>;
+    proofreaderModel: string;
+  };
+  assert.equal(data.ok, true);
+  assert.equal(data.proofreaderModel, '@cf/google/gemma-3-12b-it');
+  assert.equal(data.segments[0].text, 'Bhai yeh headshot dekha!');
+  assert.deepEqual(calledModels, [
+    '@cf/openai/whisper-large-v3-turbo',
+    '@cf/google/gemma-3-12b-it',
+  ]);
+
+  // 429 quota exceeded triggers clean HTTP 429 for automatic offline fallback
+  const form429 = new FormData();
+  form429.append('audio', wavBlob, 'clip.wav');
+  const req429 = new Request('https://clipcraft.workers.dev/api/transcribe', {
+    method: 'POST',
+    body: form429,
+  });
+  const res429 = await worker.fetch(req429, {
+    AI: {
+      run: async () => {
+        throw new Error('429 Daily neuron quota exceeded');
+      },
+    },
+  });
+  assert.equal(res429.status, 429);
+
+  // Missing AI binding returns 503
+  const form503 = new FormData();
+  form503.append('audio', wavBlob, 'clip.wav');
+  const res503 = await worker.fetch(
+    new Request('https://clipcraft.workers.dev/api/transcribe', {
+      method: 'POST',
+      body: form503,
+    }),
+    {},
+  );
+  assert.equal(res503.status, 503);
+});

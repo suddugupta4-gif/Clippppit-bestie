@@ -64,7 +64,7 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
         {/* Clean editorial heading */}
         <div className="mb-8 text-center">
           <p className="mb-2.5 text-xs font-medium tracking-wide text-cyan-400">
-            100% Browser-Local Studio · Zero Rate Limits
+            Zero-API-Key Cloudflare Workers AI · Offline Browser Fallback
           </p>
           <h1
             className="mx-auto max-w-xl text-3xl font-bold tracking-tight text-zinc-50 sm:text-4xl"
@@ -73,9 +73,9 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
             Turn 16:9 Streams into Viral 9:16 Hinglish Reels
           </h1>
           <p className="mx-auto mt-3 max-w-lg text-sm leading-relaxed text-zinc-400">
-            Precision facecam and gameplay cropping, vocal-focus audio isolation,
-            unlimited local Whisper Hinglish captions, and 60fps spring-animated
-            1080p export—all inside your browser.
+            Precision facecam and gameplay cropping, 2-stage Hinglish AI captions
+            with vocal clarity DSP, and 60fps After Effects motion typography—free
+            with automatic offline fallback.
           </p>
         </div>
 
@@ -104,13 +104,13 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
 
             <h2 className="text-base font-semibold text-zinc-100">
               {isLoadingClip
-                ? 'Loading clip into memory...'
+                ? 'Preparing clip...'
                 : 'Drop your horizontal stream clip here'}
             </h2>
             <p className="mt-1.5 text-xs text-zinc-400">
               {isLoadingClip
-                ? 'Securing local video bytes so playback and AI captions never lose file access'
-                : 'Supports MP4, MOV, WebM · Processed locally on your device, never uploaded to a render farm'}
+                ? 'Securing browser-owned video bytes so playback and captions stay locked cleanly'
+                : 'Supports MP4, MOV, WebM · Up to 60s full Hinglish & English sync with zero lag'}
             </p>
 
             <input
@@ -144,7 +144,7 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
                 ) : (
                   <Film className="h-4 w-4" />
                 )}
-                {isLoadingClip ? 'Loading clip into memory...' : 'Choose Video File'}
+                {isLoadingClip ? 'Preparing clip...' : 'Choose Video File'}
               </motion.button>
 
               <motion.button
@@ -184,13 +184,13 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
 
         {/* Clean unboxed capabilities row (Zero-Pill discipline) */}
         <div className="mt-7 flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-xs text-zinc-400">
-          <span className="font-medium text-zinc-200">∞ Unlimited Local AI</span>
+          <span className="font-medium text-zinc-200">Free Cloudflare AI</span>
           <span className="text-zinc-600" aria-hidden="true">·</span>
-          <span>Hinglish + English + Hindi</span>
+          <span>Hinglish + English</span>
           <span className="text-zinc-600" aria-hidden="true">·</span>
-          <span>BG Music Vocal Focus</span>
+          <span>60s Full Sync</span>
           <span className="text-zinc-600" aria-hidden="true">·</span>
-          <span>60fps Spring Animations</span>
+          <span>8 AE Animations</span>
         </div>
       </motion.div>
     </main>

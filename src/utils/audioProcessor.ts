@@ -1466,14 +1466,21 @@ export async function runVocalFocusDspOnMono16k(
     const source = offline.createBufferSource();
     source.buffer = inputBuf;
 
-    // Super-gentle 80Hz high-pass rumble cut only (full voice spectrum preserved untouched!)
+    // Gentle 80Hz high-pass rumble cut + +2.5dB vocal clarity boost at 2500Hz
     const highPass = offline.createBiquadFilter();
     highPass.type = 'highpass';
     highPass.frequency.value = 80;
     highPass.Q.value = 0.707;
 
+    const vocalPresence = offline.createBiquadFilter();
+    vocalPresence.type = 'peaking';
+    vocalPresence.frequency.value = 2500;
+    vocalPresence.Q.value = 1.0;
+    vocalPresence.gain.value = 2.5;
+
     source.connect(highPass);
-    highPass.connect(offline.destination);
+    highPass.connect(vocalPresence);
+    vocalPresence.connect(offline.destination);
     source.start(0);
 
     const rendered = await offline.startRendering();
@@ -1796,4 +1803,145 @@ export function snapWordsToVocalOnsetsMicro(
   return enforceMonotonicTimestamps(snapped, clipDuration);
 }
 
+export interface CloudTranscriptSegment {
+  id: number;
+  start: number;
+  end: number;
+  text: string;
+  avgLogProb?: number;
+  words?: Array<{
+    word: string;
+    start: number;
+    end: number;
+    confidence?: number;
+  }>;
+}
 
+/**
+ * Aligns proofread Cloudflare Whisper Stage-2 segments into millisecond-accurate
+ * WordTokens using a 15ms Vocal-Peak Forced Aligner (minimum 110ms/word when space
+ * permits) + ±120ms vocal-onset micro-snap, propagating `avgLogProb` for Confidence Spotter.
+ */
+export function alignCloudWhisperSegmentsToWords(
+  segments: CloudTranscriptSegment[],
+  audio16k: Float32Array,
+  clipDuration: number,
+  windowMs = VOCAL_ONSET_RMS_WINDOW_MS,
+): WordToken[] {
+  if (!segments.length) return [];
+  const safeDur = Math.max(0.2, clipDuration);
+  const rms15 = audio16k.length
+    ? computeRmsEnvelope(audio16k, WHISPER_SAMPLE_RATE, windowMs)
+    : new Float32Array(Math.max(4, Math.ceil((safeDur * 1000) / windowMs))).fill(0.5);
+
+  const rawTokens: WordToken[] = [];
+  for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+    const seg = segments[sIdx];
+    const cleanText = seg.text.trim();
+    if (!cleanText) continue;
+
+    const segWords = alignWordsToSegmentEnergy(
+      cleanText,
+      Math.max(0, seg.start),
+      Math.min(safeDur, Math.max(seg.start + 0.12, seg.end)),
+      rms15,
+      windowMs,
+      `cf-s${sIdx}`,
+    );
+
+    for (const w of segWords) {
+      rawTokens.push({
+        ...w,
+        ...(typeof seg.avgLogProb === 'number' ? { avgLogProb: seg.avgLogProb } : {}),
+      });
+    }
+  }
+
+  if (!rawTokens.length) return [];
+  return audio16k.length
+    ? snapWordsToVocalOnsetsMicro(rawTokens, audio16k, safeDur, windowMs)
+    : enforceMonotonicTimestamps(rawTokens, safeDur);
+}
+
+/**
+ * Maps proofread Nova-3 segments back onto native millisecond word timestamps
+ * (and per-word `confidence` scores) returned by Deepgram Nova-3.
+ */
+export function mapNovaWordsFromProofreadSegments(
+  segments: CloudTranscriptSegment[],
+  clipDuration: number,
+): WordToken[] {
+  const safeDur = Math.max(0.2, clipDuration);
+  const out: WordToken[] = [];
+
+  for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+    const seg = segments[sIdx];
+    const textTokens = seg.text
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length > 0);
+    if (!textTokens.length) continue;
+
+    const nativeWords = Array.isArray(seg.words) ? seg.words : [];
+
+    if (nativeWords.length === textTokens.length) {
+      // Exact 1:1 native millisecond timestamp + confidence preservation
+      for (let i = 0; i < textTokens.length; i++) {
+        const nw = nativeWords[i];
+        out.push({
+          id: `nova-${sIdx}-${i}-${Math.round(nw.start * 1000)}`,
+          text: textTokens[i],
+          start: nw.start,
+          end: Math.max(nw.start + 0.04, nw.end),
+          ...(typeof nw.confidence === 'number' ? { confidence: nw.confidence } : {}),
+        });
+      }
+    } else if (nativeWords.length > 0) {
+      // Proofreader merged/split words inside segment: interpolate across native span
+      const spanStart = nativeWords[0].start;
+      const spanEnd = Math.max(
+        spanStart + 0.12,
+        nativeWords[nativeWords.length - 1].end,
+      );
+      const minConf = nativeWords.reduce(
+        (acc, nw) =>
+          typeof nw.confidence === 'number' ? Math.min(acc, nw.confidence) : acc,
+        1.0,
+      );
+      const weights = textTokens.map((t) => countSyllables(t) + Math.min(6, t.length) * 0.1);
+      const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+      const spanDur = spanEnd - spanStart;
+
+      let cursor = spanStart;
+      for (let i = 0; i < textTokens.length; i++) {
+        const dur = spanDur * (weights[i] / totalWeight);
+        const wStart = cursor;
+        const wEnd = i === textTokens.length - 1 ? spanEnd : cursor + dur;
+        out.push({
+          id: `nova-${sIdx}-${i}-${Math.round(wStart * 1000)}`,
+          text: textTokens[i],
+          start: wStart,
+          end: Math.max(wStart + 0.04, wEnd),
+          ...(minConf < 1.0 ? { confidence: minConf } : {}),
+        });
+        cursor = wEnd;
+      }
+    } else {
+      const dummyRms = new Float32Array(
+        Math.max(4, Math.ceil((safeDur * 1000) / VOCAL_ONSET_RMS_WINDOW_MS)),
+      ).fill(0.5);
+      out.push(
+        ...alignWordsToSegmentEnergy(
+          textTokens.join(' '),
+          seg.start,
+          seg.end,
+          dummyRms,
+          VOCAL_ONSET_RMS_WINDOW_MS,
+          `nova-${sIdx}`,
+        ),
+      );
+    }
+  }
+
+  return enforceMonotonicTimestamps(out, safeDur);
+}

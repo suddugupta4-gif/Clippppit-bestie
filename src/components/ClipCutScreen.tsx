@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { ArrowRight, Play, Scissors } from 'lucide-react';
+import { ArrowRight, Film, Play, RefreshCw, Scissors, Trash2 } from 'lucide-react';
 import type { WordToken } from '../types/studio';
 import { WaveformTimeline } from './WaveformTimeline';
 
@@ -11,6 +11,7 @@ interface ClipCutScreenProps {
   timecodeRef: React.RefObject<HTMLSpanElement | null>;
   isDemo: boolean;
   videoName: string;
+  videoSize?: number;
   videoWidth: number;
   videoHeight: number;
   duration: number;
@@ -31,6 +32,23 @@ interface ClipCutScreenProps {
   onPlaybackRateChange: (rate: number) => void;
   playbackNotice?: string | null;
   onProceedToEditor: () => void;
+  onDeleteClip: () => void;
+  onReplaceClip: () => void;
+}
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return 'In-memory';
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(0)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatFullDuration(sec: number): string {
+  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  return `${String(mins).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
 }
 
 export const ClipCutScreen: React.FC<ClipCutScreenProps> = ({
@@ -40,6 +58,7 @@ export const ClipCutScreen: React.FC<ClipCutScreenProps> = ({
   timecodeRef,
   isDemo,
   videoName,
+  videoSize,
   videoWidth,
   videoHeight,
   duration,
@@ -60,6 +79,8 @@ export const ClipCutScreen: React.FC<ClipCutScreenProps> = ({
   onPlaybackRateChange,
   playbackNotice,
   onProceedToEditor,
+  onDeleteClip,
+  onReplaceClip,
 }) => {
   const selectedDuration = Math.max(0.1, trimEnd - trimStart);
 
@@ -71,7 +92,7 @@ export const ClipCutScreen: React.FC<ClipCutScreenProps> = ({
       {/* Stage 1 Sub-header */}
       <div className="relative z-20 flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-zinc-900/40 px-3 py-2 sm:px-5 sm:py-2.5">
         <div className="flex items-center gap-2.5 text-xs">
-          <div className="flex items-center gap-1.5 font-semibold text-zinc-100">
+          <div className="flex items-center gap-1.5 font-semibold text-zinc-100 whitespace-nowrap">
             <Scissors className="h-3.5 w-3.5 text-cyan-400" />
             <span>Step 1 · Cut Your Clip</span>
           </div>
@@ -84,7 +105,7 @@ export const ClipCutScreen: React.FC<ClipCutScreenProps> = ({
         <div className="flex items-center gap-2.5 sm:gap-3">
           <span
             ref={timecodeRef}
-            className="font-mono text-xs tabular-nums text-zinc-400"
+            className="font-mono text-xs tabular-nums text-zinc-400 whitespace-nowrap"
           >
             {selectedDuration.toFixed(2)}s selected
           </span>
@@ -99,6 +120,58 @@ export const ClipCutScreen: React.FC<ClipCutScreenProps> = ({
             Continue to 9:16 Studio
             <ArrowRight className="h-3.5 w-3.5 stroke-[2.25]" />
           </motion.button>
+        </div>
+      </div>
+
+      {/* Selected Clip Bar with Memory-Safe Delete Clip & Replace Clip Controls */}
+      <div
+        data-testid="selected-clip-bar"
+        className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/8 bg-zinc-950/80 px-3 py-2 sm:px-5"
+      >
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <Film className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+          <span
+            className="max-w-[170px] truncate font-medium text-zinc-200 sm:max-w-[280px]"
+            title={videoName}
+            data-testid="selected-clip-name"
+          >
+            {videoName}
+          </span>
+          <span className="text-zinc-600" aria-hidden="true">·</span>
+          <span
+            data-testid="selected-clip-size"
+            className="font-mono text-[11px] tabular-nums text-zinc-400 whitespace-nowrap"
+          >
+            {isDemo ? 'Demo Clip' : formatFileSize(videoSize)}
+          </span>
+          <span className="text-zinc-600" aria-hidden="true">·</span>
+          <span
+            data-testid="selected-clip-duration"
+            className="font-mono text-[11px] tabular-nums text-cyan-300 whitespace-nowrap"
+          >
+            Full {formatFullDuration(duration)}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={onReplaceClip}
+            data-testid="cut-replace-clip-btn"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/12 bg-zinc-900/90 px-2.5 text-xs font-medium text-zinc-200 transition-colors hover:border-cyan-500/40 hover:bg-zinc-800 hover:text-white whitespace-nowrap"
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-cyan-400" />
+            <span>Replace Clip</span>
+          </button>
+          <button
+            type="button"
+            onClick={onDeleteClip}
+            data-testid="cut-delete-clip-btn"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/12 px-2.5 text-xs font-semibold text-rose-300 transition-colors hover:border-rose-400/60 hover:bg-rose-500/22 hover:text-rose-200 whitespace-nowrap"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Delete Clip</span>
+          </button>
         </div>
       </div>
 

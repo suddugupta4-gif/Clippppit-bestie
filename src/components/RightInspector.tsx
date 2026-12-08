@@ -6,6 +6,7 @@ import {
   BookmarkCheck,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Cpu,
   Edit3,
   Flame,
@@ -18,6 +19,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Users,
   Volume2,
   Wand2,
 } from 'lucide-react';
@@ -25,6 +27,7 @@ import type {
   AnimationPreset,
   CaptionFont,
   CaptionStyle,
+  CloudAiEngine,
   LanguageMode,
   ModelLoadProgress,
   SlangRule,
@@ -45,6 +48,13 @@ import {
 export type InspectorTab = 'ai' | 'editor' | 'style';
 
 interface RightInspectorProps {
+  cloudEngine: CloudAiEngine;
+  onCloudEngineChange: (engine: CloudAiEngine) => void;
+  focusMainSpeaker: boolean;
+  onFocusMainSpeakerChange: (enabled: boolean) => void;
+  customTerms: string;
+  onCustomTermsChange: (terms: string) => void;
+  aiStatusNotice?: string | null;
   whisperModel: WhisperModelId;
   activeLoadedModelId: WhisperModelId | null;
   onWhisperModelChange: (model: WhisperModelId) => void;
@@ -88,6 +98,42 @@ interface RightInspectorProps {
   onDownloadSrt?: () => void;
   onReselectClip?: () => void;
   clipMemoryWarning?: string | null;
+}
+
+const CLOUD_AI_ENGINES: Array<{
+  id: CloudAiEngine;
+  label: string;
+  badge: string;
+  note: string;
+}> = [
+  {
+    id: 'whisper-turbo',
+    label: 'Cloudflare Whisper Turbo',
+    badge: 'Default · Free',
+    note: 'Whisper Large v3 Turbo + Gemma 3 Hinglish Proofreader (~120 free 60s clips/day)',
+  },
+  {
+    id: 'nova-3',
+    label: 'Cloudflare Nova-3 Pro',
+    badge: 'Noisy Audio + Diarize',
+    note: 'Deepgram Nova-3 + Gemma 3 Proofreader · Native ms sync & speaker separation',
+  },
+  {
+    id: 'local-offline',
+    label: 'Offline Browser AI',
+    badge: 'Zero Internet',
+    note: 'In-browser Whisper ONNX fallback · Runs 100% locally on your device',
+  },
+];
+
+function isLowConfidenceWord(word: WordToken): boolean {
+  if (typeof word.confidence === 'number' && word.confidence < 0.78) {
+    return true;
+  }
+  if (typeof word.avgLogProb === 'number' && word.avgLogProb < -0.65) {
+    return true;
+  }
+  return false;
 }
 
 const WHISPER_MODELS: Array<{
@@ -220,6 +266,13 @@ const WATERMARK_POSITIONS: Array<{ id: WatermarkPosition; label: string }> = [
 ];
 
 export const RightInspector: React.FC<RightInspectorProps> = ({
+  cloudEngine,
+  onCloudEngineChange,
+  focusMainSpeaker,
+  onFocusMainSpeakerChange,
+  customTerms,
+  onCustomTermsChange,
+  aiStatusNotice,
   whisperModel,
   activeLoadedModelId,
   onWhisperModelChange,
@@ -338,6 +391,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const phrases = useMemo(
     () => groupWordsIntoPhrases(words, captionStyle.wordsPerLine),
     [words, captionStyle.wordsPerLine],
+  );
+  const lowConfidenceCount = useMemo(
+    () => words.filter((w) => isLowConfidenceWord(w)).length,
+    [words],
   );
 
   const isBusy =
@@ -644,109 +701,218 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       ))}
                     </div>
                     <p className="text-[11px] leading-relaxed text-zinc-500">
-                      {languageMode === 'hinglish'
-                        ? 'Purpose-built Oriserve Hinglish Swift emits natural Romanized Hinglish + English directly with native word timestamps.'
-                        : languageMode === 'english'
-                          ? 'Timestamped English Whisper with fp32 acoustic encoder and native word-level alignment.'
-                          : 'Dedicated Devanagari Hindi ONNX model for pure Hindi captions.'}
+                      {cloudEngine === 'local-offline'
+                        ? languageMode === 'hinglish'
+                          ? 'Offline Hinglish Swift emits natural Romanized Hinglish + English directly.'
+                          : languageMode === 'english'
+                            ? 'Timestamped English Whisper with fp32 acoustic encoder.'
+                            : 'Dedicated Devanagari Hindi ONNX model for pure Hindi captions.'
+                        : languageMode === 'hinglish'
+                          ? '2-Stage Cloudflare AI hears Hinglish & uses Gemma 3 to output clean Romanized Hinglish.'
+                          : languageMode === 'english'
+                            ? '2-Stage Cloudflare AI with crisp English punctuation and custom streamer terms.'
+                            : '2-Stage Cloudflare AI with clean Devanagari Hindi + gaming callouts.'}
                     </p>
                   </div>
 
-                  {/* Local Whisper ONNX Model Picker */}
-                  <div className="space-y-2 border-t border-white/10 pt-3">
+                  {/* Cloudflare Workers AI Engine Picker */}
+                  <div
+                    data-testid="cloud-engine-picker"
+                    className="space-y-2 border-t border-white/10 pt-3"
+                  >
                     <div className="flex items-center justify-between">
                       <span className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
-                        <Cpu className="h-3.5 w-3.5 text-cyan-400" />
-                        <span>Local Whisper ONNX Model</span>
+                        <Cloud className="h-3.5 w-3.5 text-cyan-400" />
+                        <span>AI Transcription Engine</span>
                       </span>
                       <span className="text-[11px] text-zinc-500">
-                        ∞ $0 · Cached Locally
+                        Zero API Keys
                       </span>
                     </div>
+
                     <div className="space-y-1.5">
-                      {visibleModels.map((m) => {
-                        const selected = whisperModel === m.id;
-                        const isCached = Boolean(cachedModels[m.id]);
-                        const disabledOnMobile = Boolean(
-                          m.desktopHighRamOnly && isMobileLowRam,
-                        );
+                      {CLOUD_AI_ENGINES.map((eng) => {
+                        const selected = cloudEngine === eng.id;
                         return (
                           <button
-                            key={m.id}
+                            key={eng.id}
                             type="button"
-                            disabled={disabledOnMobile}
-                            data-testid={`whisper-model-${m.id.split('/')[1]}`}
-                            onClick={() => {
-                              if (!disabledOnMobile) onWhisperModelChange(m.id);
-                            }}
+                            data-testid={`engine-option-${eng.id}`}
+                            onClick={() => onCloudEngineChange(eng.id)}
                             aria-pressed={selected}
-                            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                              disabledOnMobile
-                                ? 'cursor-not-allowed border-white/8 bg-zinc-950/35 opacity-55'
-                                : selected
-                                  ? 'border-cyan-500/45 bg-cyan-500/10 text-zinc-100'
-                                  : 'border-white/10 bg-zinc-950/60 text-zinc-300 hover:border-white/20'
+                            className={`flex w-full items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                              selected
+                                ? 'border-cyan-500/45 bg-cyan-500/10 text-zinc-100'
+                                : 'border-white/10 bg-zinc-950/60 text-zinc-300 hover:border-white/20'
                             }`}
                           >
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
-                                <span>{m.label}</span>
-                                {m.recommendedBadge && (
-                                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-emerald-300">
-                                    {m.recommendedBadge}
-                                  </span>
-                                )}
-                                {disabledOnMobile && (
-                                  <span
-                                    data-testid="desktop-high-ram-badge"
-                                    className="rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-300"
-                                  >
-                                    PC High-RAM Only
-                                  </span>
-                                )}
+                                <span>{eng.label}</span>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
+                                    eng.id === 'whisper-turbo'
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : eng.id === 'nova-3'
+                                        ? 'bg-violet-500/20 text-violet-300'
+                                        : 'bg-zinc-800 text-zinc-300'
+                                  }`}
+                                >
+                                  {eng.badge}
+                                </span>
                               </div>
                               <div className="mt-0.5 text-[11px] text-zinc-500">
-                                {m.note}
+                                {eng.note}
                               </div>
-                            </div>
-                            <div className="shrink-0 text-right font-mono text-[11px]">
-                              <div className="text-zinc-400">{m.size}</div>
-                              {isCached && !disabledOnMobile && (
-                                <div className="text-[10px] text-emerald-400">
-                                  Cached
-                                </div>
-                              )}
                             </div>
                           </button>
                         );
                       })}
                     </div>
 
-                    {/* Live Model Verification Badge */}
-                    <div
-                      data-testid="active-model-badge"
-                      className="flex items-center justify-between rounded-md border border-white/8 bg-zinc-950/75 px-2.5 py-1.5 font-mono text-[10px] text-zinc-400"
-                    >
-                      <span className="truncate">
-                        {activeLoadedModelId
-                          ? `Loaded: ${activeLoadedModelId.split('/')[1]}`
-                          : `Selected: ${whisperModel.split('/')[1]}`}
-                      </span>
-                      <span className="shrink-0 text-cyan-400">16kHz · fp32 enc</span>
-                    </div>
-
-                    {/* Gentle Mobile RAM Warning when a 260MB Small model is selected on phone */}
-                    {isMobileLowRam && selectedModelMeta?.mobileWarning && (
-                      <div
-                        data-testid="mobile-small-ram-warning"
-                        className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-relaxed text-amber-200"
-                      >
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-                        <span>{selectedModelMeta.mobileWarning}</span>
+                    {/* Focus Main Speaker toggle when Nova-3 Diarization is selected */}
+                    {cloudEngine === 'nova-3' && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-violet-500/30 bg-violet-500/8 px-2.5 py-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-200">
+                            <Users className="h-3.5 w-3.5 text-violet-400" />
+                            <span>Focus Main Speaker</span>
+                          </div>
+                          <p className="text-[10px] text-zinc-400">
+                            Filters background game/teammate chatter via Nova-3 diarization
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={focusMainSpeaker}
+                          aria-label="Focus Main Speaker"
+                          data-testid="focus-main-speaker-toggle"
+                          onClick={() => onFocusMainSpeakerChange(!focusMainSpeaker)}
+                          className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                            focusMainSpeaker ? 'bg-violet-500' : 'bg-zinc-700'
+                          }`}
+                        >
+                          <span
+                            className={`block h-4 w-4 rounded-full bg-zinc-950 transition-transform ${
+                              focusMainSpeaker ? 'translate-x-[18px]' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
                       </div>
                     )}
 
-                    {hardwareFallbackNotice && (
+                    {/* Custom Streamer Terms / Names */}
+                    {cloudEngine !== 'local-offline' && (
+                      <div className="space-y-1 pt-0.5">
+                        <label
+                          htmlFor="custom-terms-input"
+                          className="text-[11px] font-medium text-zinc-300"
+                        >
+                          Custom Terms / Streamer Names (Improves Spelling)
+                        </label>
+                        <input
+                          id="custom-terms-input"
+                          data-testid="custom-terms-input"
+                          type="text"
+                          value={customTerms}
+                          onChange={(e) => onCustomTermsChange(e.target.value)}
+                          placeholder="e.g. BGMI, Scout, Mortal, headshot, clutch, OP"
+                          className="w-full rounded-lg border border-white/12 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-cyan-500 focus:outline-none"
+                        />
+                      </div>
+                    )}
+
+                    {/* Offline Local Browser ONNX Model Picker (shown when Offline Browser AI is active) */}
+                    {cloudEngine === 'local-offline' && (
+                      <div className="space-y-1.5 pt-1" data-testid="offline-onnx-models">
+                        <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                          <span className="flex items-center gap-1">
+                            <Cpu className="h-3 w-3 text-cyan-400" />
+                            Offline Whisper Model
+                          </span>
+                          <span>Cached in Browser</span>
+                        </div>
+                        {visibleModels.map((m) => {
+                          const selected = whisperModel === m.id;
+                          const isCached = Boolean(cachedModels[m.id]);
+                          const disabledOnMobile = Boolean(
+                            m.desktopHighRamOnly && isMobileLowRam,
+                          );
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              disabled={disabledOnMobile}
+                              data-testid={`whisper-model-${m.id.split('/')[1]}`}
+                              onClick={() => {
+                                if (!disabledOnMobile) onWhisperModelChange(m.id);
+                              }}
+                              aria-pressed={selected}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                                disabledOnMobile
+                                  ? 'cursor-not-allowed border-white/8 bg-zinc-950/35 opacity-55'
+                                  : selected
+                                    ? 'border-cyan-500/45 bg-cyan-500/10 text-zinc-100'
+                                    : 'border-white/10 bg-zinc-950/60 text-zinc-300 hover:border-white/20'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+                                  <span>{m.label}</span>
+                                  {m.recommendedBadge && (
+                                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-emerald-300">
+                                      {m.recommendedBadge}
+                                    </span>
+                                  )}
+                                  {disabledOnMobile && (
+                                    <span
+                                      data-testid="desktop-high-ram-badge"
+                                      className="rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-300"
+                                    >
+                                      PC High-RAM Only
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-zinc-500">
+                                  {m.note}
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right font-mono text-[11px]">
+                                <div className="text-zinc-400">{m.size}</div>
+                                {isCached && !disabledOnMobile && (
+                                  <div className="text-[10px] text-emerald-400">
+                                    Cached
+                                  </div>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+
+                        {isMobileLowRam && selectedModelMeta?.mobileWarning && (
+                          <div
+                            data-testid="mobile-small-ram-warning"
+                            className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-relaxed text-amber-200"
+                          >
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                            <span>{selectedModelMeta.mobileWarning}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {aiStatusNotice && (
+                      <div
+                        data-testid="ai-fallback-notice"
+                        className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-relaxed text-amber-200"
+                      >
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <span>{aiStatusNotice}</span>
+                      </div>
+                    )}
+
+                    {hardwareFallbackNotice && cloudEngine === 'local-offline' && (
                       <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
                         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
                         <span>{hardwareFallbackNotice}</span>
@@ -775,24 +941,24 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </>
               )}
 
-              {/* Gentle 80Hz Rumble Cut & 16kHz Audio Diagnostic */}
+              {/* Gentle 80Hz Rumble Cut +2.5dB Vocal Clarity & 16kHz Audio Diagnostic */}
               <div className="space-y-2.5 border-t border-white/10 pt-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
                       <Volume2 className="h-3.5 w-3.5 text-cyan-400" />
-                      <span>Gentle 80Hz Rumble Cut &amp; Normalize</span>
+                      <span>Vocal Clarity DSP (+2.5dB) &amp; Normalize</span>
                     </div>
                     <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
-                      Clean 16kHz mono with super-gentle 80Hz sub-bass cut +
-                      0.92 safe peak normalize — zero harsh filters or VAD slicing
+                      Gentle 80Hz rumble cut + 2.5dB clarity boost at 2500Hz +
+                      0.92 safe peak normalize on exact 16kHz mono WAV
                     </p>
                   </div>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={vocalFocus.enabled}
-                    aria-label="Gentle 80Hz Rumble Cut and Normalize"
+                    aria-label="Vocal Clarity DSP and Normalize"
                     data-testid="vocal-focus-toggle"
                     onClick={() =>
                       onVocalFocusChange({
@@ -812,7 +978,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   </button>
                 </div>
 
-                {/* Test AI Audio Diagnostic Button */}
+                {/* Hear AI Audio Diagnostic Button */}
                 <div className="space-y-1.5">
                   <button
                     type="button"
@@ -829,8 +995,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       <Volume2 className="h-3.5 w-3.5 text-cyan-400" />
                       <span>
                         {isTestingAiAudio
-                          ? 'Stop Test AI Audio'
-                          : 'Test AI Audio'}
+                          ? 'Stop AI Audio Preview'
+                          : '🔊 Hear AI Audio'}
                       </span>
                     </span>
                     <span
@@ -1112,12 +1278,31 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  <div className="flex items-center justify-between text-[11px] text-zinc-500">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
                     <span>Click phrase to jump · Click word to edit ±50ms</span>
                     <span className="font-mono tabular-nums">
                       {words.length} words
                     </span>
                   </div>
+
+                  {/* Confidence Spotter Badge */}
+                  {lowConfidenceCount > 0 && (
+                    <div
+                      data-testid="confidence-spotter-badge"
+                      className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200"
+                    >
+                      <span className="flex items-center gap-1.5 font-medium">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <span>
+                          {lowConfidenceCount}{' '}
+                          {lowConfidenceCount === 1 ? 'word' : 'words'} to double-check
+                        </span>
+                      </span>
+                      <span className="font-mono text-[10px] text-amber-300/80">
+                        Amber underline
+                      </span>
+                    </div>
+                  )}
 
                   {phrases.map((phrase) => {
                     const isCurrentPhrase =
@@ -1154,11 +1339,20 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                             const isSpokenNow =
                               currentClipTime >= word.start &&
                               currentClipTime <= word.end;
+                            const lowConf = isLowConfidenceWord(word);
 
                             return (
                               <button
                                 key={word.id}
                                 type="button"
+                                data-low-confidence={lowConf ? 'true' : undefined}
+                                title={
+                                  lowConf
+                                    ? typeof word.confidence === 'number'
+                                      ? `Low confidence (${Math.round(word.confidence * 100)}%) — click to verify`
+                                      : `Low ASR logprob (${word.avgLogProb?.toFixed(2)}) — click to verify`
+                                    : undefined
+                                }
                                 onClick={() => {
                                   setSelectedWordId(isSelected ? null : word.id);
                                   onJumpToClipTime(word.start + 0.01);
@@ -1170,8 +1364,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                                       ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
                                       : isSpokenNow
                                         ? 'border-violet-400/60 bg-violet-500/20 text-violet-100'
-                                        : 'border-white/10 bg-zinc-900 text-zinc-200 hover:border-white/25'
-                                }`}
+                                        : lowConf
+                                          ? 'border-amber-500/45 bg-zinc-900 text-zinc-100 underline decoration-amber-400 decoration-2 underline-offset-4 hover:border-amber-400'
+                                          : 'border-white/10 bg-zinc-900 text-zinc-200 hover:border-white/25'
+                                } ${lowConf && !isSelected ? 'underline decoration-amber-400 decoration-2 underline-offset-4' : ''}`}
                               >
                                 {word.text}
                               </button>
@@ -2010,7 +2206,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 className="flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-violet-500 px-3.5 text-xs font-semibold text-zinc-950 shadow-sm transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-55"
               >
                 <Sparkles className="h-4 w-4" />
-                {isBusy ? 'Transcribing Locally...' : 'Transcribe Captions'}
+                {isBusy
+                  ? cloudEngine === 'local-offline'
+                    ? 'Transcribing Locally...'
+                    : 'Transcribing with AI...'
+                  : 'Transcribe Captions'}
               </motion.button>
 
               {isBusy && (
@@ -2028,14 +2228,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               )}
             </div>
 
-            {/* Exact Active Model ID, Sample Rate & Audio Duration Status Bar */}
+            {/* Exact Active Engine/Model, Sample Rate & Audio Duration Status Bar */}
             <div
               data-testid="generate-model-status-bar"
               className="flex items-center justify-between gap-2 rounded-md border border-white/8 bg-zinc-900/70 px-2.5 py-1 font-mono text-[10px] text-zinc-400"
             >
               <span className="truncate">
                 <span className="text-emerald-400">✓</span>{' '}
-                {activeLoadedModelId ?? whisperModel}
+                {cloudEngine === 'whisper-turbo'
+                  ? 'Workers AI: whisper-large-v3-turbo + gemma-3'
+                  : cloudEngine === 'nova-3'
+                    ? 'Workers AI: deepgram/nova-3 + gemma-3'
+                    : activeLoadedModelId ?? whisperModel}
               </span>
               <span className="shrink-0 tabular-nums text-cyan-400">
                 16kHz • {(aiAudioTestInfo?.durationSec ?? clipDurationSec).toFixed(1)}s

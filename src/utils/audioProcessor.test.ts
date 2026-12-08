@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  alignCloudWhisperSegmentsToWords,
   alignScriptToClipAudio,
   alignWordsToSegmentEnergy,
   ANDROID_FILE_ACCESS_ERROR_MESSAGE,
   applyVadNoiseFloorSuppression,
   buildSequentialTranscriptionWindows,
+  mapNovaWordsFromProofreadSegments,
   computeRmsEnvelope,
   computeSlicePeakAbs,
   createFallbackWaveformPeaks,
@@ -475,4 +477,55 @@ test('snapWordsToVocalOnsetsMicro snaps slightly-early Whisper timestamps within
   );
 });
 
+test('alignCloudWhisperSegmentsToWords aligns Stage-2 segments to 15ms vocal peaks and preserves avgLogProb', () => {
+  const audio = new Float32Array(48_000); // 3.0s @ 16kHz
+  for (let i = 6400; i < 36_800; i++) {
+    audio[i] = 0.65 * Math.sin(i * 0.14); // voiced from 0.40s to 2.30s
+  }
+  const tokens = alignCloudWhisperSegmentsToWords(
+    [
+      {
+        id: 0,
+        start: 0.1,
+        end: 2.6,
+        text: 'Bhai kya clutch mara',
+        avgLogProb: -0.82,
+      },
+    ],
+    audio,
+    3.0,
+  );
+  assert.equal(tokens.length, 4);
+  assert.deepEqual(
+    tokens.map((t) => t.text),
+    ['Bhai', 'kya', 'clutch', 'mara'],
+  );
+  assert.ok(tokens[0].start >= 0.3, `Expected leading silence trimmed, got ${tokens[0].start}`);
+  assert.ok(tokens[3].end <= 2.45, `Expected trailing silence trimmed, got ${tokens[3].end}`);
+  assert.equal(tokens[0].avgLogProb, -0.82);
+});
 
+test('mapNovaWordsFromProofreadSegments preserves native ms timestamps and confidence scores', () => {
+  const words = mapNovaWordsFromProofreadSegments(
+    [
+      {
+        id: 0,
+        start: 0.25,
+        end: 1.5,
+        text: 'Bhai OP headshot!',
+        words: [
+          { word: 'bye', start: 0.25, end: 0.55, confidence: 0.62 },
+          { word: 'op', start: 0.6, end: 0.9, confidence: 0.94 },
+          { word: 'headshot', start: 0.95, end: 1.5, confidence: 0.98 },
+        ],
+      },
+    ],
+    4.0,
+  );
+  assert.equal(words.length, 3);
+  assert.equal(words[0].text, 'Bhai');
+  assert.equal(words[0].start, 0.25);
+  assert.equal(words[0].end, 0.55);
+  assert.equal(words[0].confidence, 0.62);
+  assert.equal(words[2].confidence, 0.98);
+});
