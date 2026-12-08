@@ -33,6 +33,97 @@ function detectMobileOrLowRam(): boolean {
 
 const IS_MOBILE_LOW_RAM = detectMobileOrLowRam();
 
+const FALLBACK_ORT_VERSION = '1.31.0-dev.20260914-8d85527a0';
+const NATIVE_WORKER_FETCH = self.fetch.bind(self);
+let activeOrtVersion = FALLBACK_ORT_VERSION;
+let lastFetchFailureDetail: string | null = null;
+
+function buildOrtCdnUrl(baseHost: 'jsdelivr' | 'unpkg', ortVersion: string, fileName: string): string {
+  return baseHost === 'jsdelivr'
+    ? `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ortVersion}/dist/${fileName}`
+    : `https://unpkg.com/onnxruntime-web@${ortVersion}/dist/${fileName}`;
+}
+
+function getRequestUrlString(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
+async function resilientWorkerFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const rawUrl = getRequestUrlString(input);
+
+  // If any stale relative `/assets/ort-wasm-*.wasm` path is ever requested, route to CDN
+  let targetUrl = rawUrl;
+  const localOrtMatch = rawUrl.match(/\/assets\/(ort-wasm-simd-threaded[^/?#]*?)(?:-[A-Za-z0-9_-]+)?\.(wasm|mjs)/i);
+  if (localOrtMatch) {
+    targetUrl = buildOrtCdnUrl('jsdelivr', activeOrtVersion, `${localOrtMatch[1]}.${localOrtMatch[2]}`);
+  }
+
+  // Build candidate URLs (jsDelivr -> unpkg failover for onnxruntime-web WASM/MJS)
+  const candidateUrls: string[] = [targetUrl];
+  const jsdOrtMatch = targetUrl.match(
+    /^https:\/\/cdn\.jsdelivr\.net\/npm\/onnxruntime-web@([^/]+)\/dist\/(.+)$/,
+  );
+  if (jsdOrtMatch) {
+    candidateUrls.push(buildOrtCdnUrl('unpkg', jsdOrtMatch[1], jsdOrtMatch[2]));
+  }
+
+  let lastErr: unknown = null;
+  for (let urlIdx = 0; urlIdx < candidateUrls.length; urlIdx++) {
+    const url = candidateUrls[urlIdx];
+    const maxAttempts = url.includes('huggingface.co') || url.includes('hf.co') ? 3 : 2;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const reqInput =
+          typeof input === 'string' || input instanceof URL
+            ? url
+            : url === rawUrl
+              ? input
+              : new Request(url, input);
+        const res = await NATIVE_WORKER_FETCH(reqInput, init);
+        // Retry 5xx server glitches on Hugging Face / CDN, or fail over to next CDN
+        if (res.status >= 500 && attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+          continue;
+        }
+        if (res.status >= 400 && urlIdx + 1 < candidateUrls.length) {
+          break;
+        }
+        lastFetchFailureDetail = null;
+        return res;
+      } catch (err) {
+        lastErr = err;
+        // Abort / cancel should stop immediately
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          throw err;
+        }
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+          continue;
+        }
+      }
+    }
+  }
+
+  let hostLabel = targetUrl;
+  try {
+    hostLabel = new URL(targetUrl, self.location?.href).host || targetUrl;
+  } catch {
+    // keep raw targetUrl
+  }
+  const msg = lastErr instanceof Error ? lastErr.message : 'Network error';
+  lastFetchFailureDetail = `Network fetch failed from ${hostLabel} (${msg}). Check internet access or ad-blocker/VPN rules for ${hostLabel}.`;
+  throw lastErr instanceof Error ? lastErr : new Error(lastFetchFailureDetail);
+}
+
+// Wrap Worker-global fetch so both Transformers.js and ONNX Emscripten glue get CDN failover & retries
+self.fetch = resilientWorkerFetch as typeof fetch;
+
 let transformersModulePromise: Promise<
   typeof import('@huggingface/transformers')
 > | null = null;
@@ -51,19 +142,43 @@ async function loadTransformers() {
           mod.env as unknown as {
             backends?: {
               onnx?: {
+                versions?: { web?: string };
                 wasm?: {
                   numThreads?: number;
                   proxy?: boolean;
+                  wasmPaths?: string | { mjs?: string; wasm?: string };
                 };
               };
             };
           }
         ).backends?.onnx;
 
+        activeOrtVersion = onnxEnv?.versions?.web || FALLBACK_ORT_VERSION;
+
+        // Route mod.env.fetch explicitly through resilientWorkerFetch as well
+        const envWithFetch = mod.env as unknown as { fetch?: typeof fetch };
+        envWithFetch.fetch = resilientWorkerFetch as typeof fetch;
+
         if (onnxEnv?.wasm) {
           onnxEnv.wasm.proxy = false;
           const hwThreads = Math.min(4, self.navigator?.hardwareConcurrency || 2);
           onnxEnv.wasm.numThreads = IS_MOBILE_LOW_RAM ? 1 : hwThreads;
+
+          // Guarantee valid absolute HTTPS CDN paths for ONNX WASM runtime
+          const curPaths = onnxEnv.wasm.wasmPaths;
+          const hasValidCdnPaths =
+            typeof curPaths === 'object' &&
+            curPaths !== null &&
+            typeof curPaths.wasm === 'string' &&
+            curPaths.wasm.startsWith('https://') &&
+            typeof curPaths.mjs === 'string' &&
+            curPaths.mjs.startsWith('https://');
+          if (!hasValidCdnPaths) {
+            onnxEnv.wasm.wasmPaths = {
+              mjs: buildOrtCdnUrl('jsdelivr', activeOrtVersion, 'ort-wasm-simd-threaded.asyncify.mjs'),
+              wasm: buildOrtCdnUrl('jsdelivr', activeOrtVersion, 'ort-wasm-simd-threaded.asyncify.wasm'),
+            };
+          }
         }
 
         return mod;
@@ -409,9 +524,11 @@ async function getOrLoadPipeline(
   }
 
   const errMsg =
-    lastErr instanceof Error
-      ? lastErr.message
-      : `Failed to download or initialize ${getModelDisplayName(primaryModel)}.`;
+    lastFetchFailureDetail
+      ? lastFetchFailureDetail
+      : lastErr instanceof Error
+        ? lastErr.message
+        : `Failed to download or initialize ${getModelDisplayName(primaryModel)}.`;
   postMsg({
     type: 'model_progress',
     modelId: primaryModel,
