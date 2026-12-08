@@ -1,0 +1,35 @@
+Fix the following 4 critical bugs and responsive sizing issues in the existing app WITHOUT removing any features or adding any API keys:
+
+### 1. FIX VIDEO NOT PLAYING FULL CLIP & GETTING STUCK ON UPLOAD / CUT SCREEN
+- **Full Duration Initialization Bug:** As soon as a user uploads a video, wait for `loadedmetadata` (verifying `Number.isFinite(video.duration) && video.duration > 0`), and ALWAYS initialize `trimStart = 0` and `trimEnd = video.duration` (the FULL video length—never cap or leave `trimEnd` at 0 or 15s by default!).
+- **Fix Infinite Seek / Stuck Playback Bug:** Audit all `timeupdate` and `requestAnimationFrame` loop checks. NEVER reset `video.currentTime = trimStart` unless `trimEnd > trimStart + 0.15` AND `video.currentTime >= trimEnd - 0.03`. Add `playsInline` and `preload="auto"` to every `<video>` element.
+- **Prevent Freezing During Audio Waveform Extraction:** Decode the waveform asynchronously in the background with a safety try/catch and timeout so video playback starts IMMEDIATELY and never freezes or gets stuck. If the uploaded file is large (>80MB) or fails audio decoding, show a clean lightweight fallback waveform bar so playback and cutting still work instantly with zero lag.
+- Make sure clicking Play on the Cut Screen smoothly plays the full selected range (`trimStart` → `trimEnd`) without stopping early or freezing.
+
+### 2. FIX "CONTINUE TO 9:16 STUDIO" NOT SHOWING THE CUT CLIP
+- **Never Revoke `videoUrl` on Stage Switch:** Keep `videoFile` and `videoUrl` (`URL.createObjectURL(videoFile)`) strictly in the top-level `App` state. ONLY call `URL.revokeObjectURL` when the user uploads a *new* video or when `App` itself unmounts—NEVER inside the Cut Screen's unmount cleanup!
+- **Strict Cut-Clip Sync & Immediate Canvas Render in Dashboard:**
+  - When the user clicks **"Continue to Editing Dashboard / 9:16 Studio"**, pass the exact `trimStart` and `trimEnd` values into the Dashboard.
+  - As soon as the Dashboard `<video>` element loads (`onLoadedMetadata` / `onLoadedData` / `onCanPlay`), immediately seek `video.currentTime = trimStart`.
+  - Add an `onSeeked` + `onLoadedData` listener that **immediately draws the current frame** (cropped FACECAM + cropped CLIP + active centered caption) onto the 9:16 `<canvas>` even while paused—so the 9:16 preview NEVER appears black, empty, or stuck on the wrong timestamp!
+  - Lock ALL Dashboard playback, looping, timeline scrubbing, and displayed timecodes strictly to the cut clip (`00:00.0` to `trimEnd - trimStart`, internally mapped to `trimStart` → `trimEnd`). Show a clear pill badge in the Dashboard header: `Active Cut: 00:04.2 → 00:18.5 (14.3s)` with a working `← Re-Cut Clip` button.
+  - Whenever the user drags a FACECAM/CLIP box, switches layout, edits a caption word, or changes font/animation while paused, immediately trigger a single `renderCanvasFrame()` call so the 9:16 preview updates live instantaneously!
+
+### 3. FIX ALL FEATURES ON MOBILE PHONES + FULL TOUCH SUPPORT
+- Replace any rigid desktop-only layout with a proper **Responsive Desktop (`lg:`) + Mobile (`< 1024px`) Studio Layout**:
+  - **On Mobile Phones (`< 1024px`):**
+    - Compact sticky top header with `← Cut`, `Upload`, and `Export` buttons (never overflowing horizontally).
+    - Top viewport displays the centered, accurately proportioned **9:16 Live Preview** (`h-[42dvh] max-h-[400px] aspect-[9/16] mx-auto`) with a clean Play/Pause + Cut Scrubber bar directly underneath.
+    - Below that, render a clean **4-Tab Mobile Dock** (`1. Crop/Cam`, `2. AI Captions`, `3. Edit Words`, `4. Style & FX`) with clear icons and labels so **every single feature** (FACECAM & CLIP selection, layout presets, Whisper AI, BG Music focus, word editing, fonts, animations, watermark, `.SRT` download) is 100% visible, scrollable, and easy to tap (`min-h-[44px]` buttons) with zero hidden or clipped UI!
+  - **Full Touch Dragging:** Ensure ALL draggable handles (FACECAM box, CLIP box, resize corners, Cut Start/End handles, waveform scrubber, and direct caption dragging on the preview) use **Pointer Events (`onPointerDown`, `onPointerMove`, `onPointerUp`, `e.currentTarget.setPointerCapture(e.pointerId)`)** and CSS `touch-action: none` so dragging works smoothly on mobile touchscreens without scrolling the page.
+
+### 4. ACCURATE PHONE & PC PREVIEW PROPORTIONS (ZERO DISTORTION OR CLIPPING)
+- **Exact 9:16 Reel Preview Sizing:**
+  - On **Desktop PC (`lg:` / `>= 1024px`)**: Use a clean full-viewport `h-dvh flex flex-col overflow-hidden` layout with 3 balanced columns:
+    - **Left Column (`w-[36%] min-w-[300px]`):** Source Video Cropper + Layout Presets. Wrap the source `<video>` inside an exact-fit container whose aspect ratio matches the uploaded video's real `videoWidth / videoHeight` (`style={{ aspectRatio: `${videoMeta.width} / ${videoMeta.height}` }}`, `max-h-[46dvh] max-w-full mx-auto`) so the FACECAM and CLIP overlay rectangles align **100% pixel-accurately** with the actual video image (no black letterbox offset bugs!).
+    - **Center Column (`flex-1 flex flex-col items-center justify-center`):** Display the **9:16 Phone Preview** sized accurately with `h-[calc(100dvh-195px)] max-h-[660px] min-h-[380px] aspect-[9/16] w-auto` inside a sleek thin bezel so the ENTIRE 9:16 Reel + Play/Scrubber bar fits 100% on standard laptops (`1366x768`, `1440x900`) and large desktop monitors (`1920x1080+`) without ever overflowing or stretching!
+    - **Right Column (`w-[360px] xl:w-[400px] overflow-y-auto`):** Independent smoothly scrollable panel for all 3 tabs (`AI Captions`, `Word Editor`, `Style & Animations`).
+- **Verify Accurate `drawImage` Cropping Math (Zero Stretching):**
+  - Inside `canvasRenderer.ts`, compute `sx, sy, sw, sh` strictly from normalized `0..1` crop box coordinates multiplied by `video.videoWidth` and `video.videoHeight`, and draw with `"cover"` center-crop math into the target destination region (`top` half for FACECAM, `bottom` half for CLIP) so even if the user unlocks aspect ratio, the streamer's face and gameplay NEVER look squished or stretched on either PC or Mobile!
+
+Verify zero TypeScript errors, zero console errors, and test both the Cut Screen → 9:16 Studio transition and mobile/desktop viewport layouts cleanly.

@@ -1,0 +1,57 @@
+Apply these 3 critical architectural fixes to permanently solve (1) video stalling after a few seconds, (2) "Unable to decode source video for export (media error code 4: MEDIA_ELEMENT_ERROR: Format error)", and (3) low AI caption accuracy—keeping the app 100% ZERO-API-KEY and Render.com Static Site ready:
+
+### 1. SINGLE `<video>` ELEMENT ARCHITECTURE (PERMANENTLY FIXES STALLING & MEDIA ERROR CODE 4)
+- **Root Cause Fix:** Android Chrome only allows 1–2 hardware video decoders per tab. NEVER mount two `<video>` elements at once and NEVER create a new hidden `<video>` element for export!
+- Refactor so the entire app uses **ONE single `<video ref={masterVideoRef}>` element** mounted once in `App.tsx` (or passed down via ref/context) and kept attached to the DOM at all times:
+  - Do NOT set `crossOrigin="anonymous"` on local `blob:` URLs.
+  - Only create `URL.createObjectURL(file)` when a new file is uploaded; NEVER revoke it in `useEffect` cleanup.
+  - **On Cut Screen & Cropper:** Position/display the single `<video>` element cleanly with `playsInline` and `preload="auto"`. When on mobile tabs where the Source Cropper isn't visible, keep that same `<video>` mounted offscreen with `style={{ position: 'fixed', width: 1, height: 1, opacity: 0.001, pointerEvents: 'none' }}` (NEVER `display: none` or unmount, so Android Chrome never drops its hardware decoder surface!).
+  - **On 9:16 Preview Canvas:** Draw frames directly from `masterVideoRef.current` via `ctx.drawImage(masterVideoRef.current, ...)`. Remove ANY second `<video>` element and remove ANY two-video time-sync loops!
+  - **Fix Playback Stalling:** Do NOT call `video.currentTime = ...` inside `onTimeUpdate` or React `useEffect` during normal playback! Only seek when the user drags a slider/handle or when `video.currentTime >= trimEnd` (to loop back to `trimStart` cleanly once).
+- **REUSE THAT EXACT SAME `<video>` FOR EXPORT (`src/utils/videoExporter.ts`):**
+  - **DELETE** all code that creates `document.createElement('video')` for export!
+  - Pass `masterVideoRef.current` directly into `exportReelVideo(masterVideo, ...)`:
+    1. Pause preview RAF loop while exporting.
+    2. Seek `masterVideo.currentTime = trimStart` and wait for `seeked` (only if `Math.abs(masterVideo.currentTime - trimStart) > 0.05`).
+    3. Capture audio WITHOUT creating a new video or crashing on 2nd export:
+       - First try `const mediaStream = (masterVideo as any).captureStream?.() || (masterVideo as any).mozCaptureStream?.();` and extract `mediaStream.getAudioTracks()`.
+       - If no audio tracks are returned (e.g. Safari), use a singleton cached `WeakMap<HTMLVideoElement, { ctx: AudioContext; dest: MediaStreamAudioDestinationNode }>` that calls `createMediaElementSource(masterVideo)` **AT MOST ONCE ever** and connects `source -> ctx.destination` AND `source -> dest`!
+    4. Default export resolution to **`720x1280` (6 Mbps)** on mobile phones (so Android `MediaRecorder` never runs out of hardware encoder/decoder memory) and **`1080x1920` (10 Mbps)** on Desktop PC, while letting the user pick either quality in the Export Modal.
+    5. Combine `exportCanvas.captureStream(30)` video track + the captured audio track into one `MediaStream`, start `MediaRecorder`, call `await masterVideo.play()`, render every frame (FACECAM + CLIP + AE animated captions scaled cleanly to export resolution) until `masterVideo.currentTime >= trimEnd` or `masterVideo.ended`, stop recorder, pause `masterVideo`, restore live preview RAF loop, and download the file!
+
+### 2. REAL HIGH-ACCURACY HINGLISH & ENGLISH AI CAPTIONS (FIX INACCURATE OUTPUT)
+- **Verify Package Version:** Ensure `package.json` uses **`@huggingface/transformers` (v3.x)** — REMOVE `@xenova/transformers` v2 if present!
+- **STOP Chopping Sentences with Brittle VAD Micro-Slicing:**
+  - REMOVE any aggressive energy-threshold VAD chunking that splits sentences into 2–8s fragments (chopping words in half ruins Whisper's context and causes worthless captions!).
+  - Instead, extract the **entire clean trimmed segment (`trimStart` → `trimEnd`)** as a single exact **`16,000 Hz` mono `Float32Array`** using `OfflineAudioContext(1, Math.round(cutDuration * 16000), 16000)` with **ZERO harsh filters** (only a super-gentle `80Hz` high-pass rumble cut + safe peak normalization to `0.92` if not silent).
+  - Pass the full clean `16kHz Float32Array` directly to the Web Worker!
+- **Exact Verified Hinglish & English Models (`src/workers/whisperWorker.ts`):**
+  - Set `env.allowLocalModels = false; env.useBrowserCache = true;`.
+  - On mobile: `env.backends.onnx.wasm.numThreads = 1; env.backends.onnx.wasm.proxy = false;`.
+  - **Hinglish (Hindi + English) Mode (Default):**
+    - Load **`'di12355/whisper-hinglish-swift-onnx'`** (primary) with automatic retry fallback to **`'ishaan-g/whisper-hinglish-swift_timestamped'`** ONLY if the primary download fails.
+    - **EXACT DTYPE:** `{ device: 'wasm', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' } }` (keeps encoder full `fp32` for high accuracy!).
+    - **EXACT CALL OPTIONS:**
+      ```ts
+      await asr(audio16kHz, {
+        language: 'en',            // REQUIRED by Oriserve Hinglish fine-tune to output Romanized Hinglish!
+        task: 'transcribe',
+        return_timestamps: 'word', // Native 20-40ms word-level timestamps built into this model
+        chunk_length_s: 28,
+        stride_length_s: 4,
+      });
+      ```
+    - Do **NOT** pass this model's output through a Devanagari transliterator (it already outputs clean Romanized Hinglish + English directly!).
+    - For Desktop PC users with >=8GB RAM, also offer **`'onnx-community/Whisper-Hindi2Hinglish-Apex-ONNX'`** (700h noisy Indian Hinglish SOTA model) as a "Desktop Ultra Accuracy" selector option.
+  - **English Only Mode:**
+    - Load `'onnx-community/whisper-base_timestamped'` (or `'onnx-community/whisper-small_timestamped'` on Desktop PC) with `{ device: 'wasm', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' } }` and `{ language: 'en', task: 'transcribe', return_timestamps: 'word', chunk_length_s: 28, stride_length_s: 4 }`.
+  - **Transparency & Debugging:**
+    - Display a subtle status bar under Generate showing the **exact active model ID, audio duration, and sample rate** (e.g. `✓ di12355/whisper-hinglish-swift-onnx • 16kHz • 18.4s`) AND keep the **"🔊 Test AI Audio"** play button so the user can hear the exact 16kHz audio fed to the AI.
+    - Show real error messages if a model fails to load—NEVER silently swap to fake/mock captions or `whisper-tiny`!
+  - **Clean Post-Processing:** Strip only `[BLANK_AUDIO]`, `[Music]`, `(Music)`, `♪`, trim whitespace, clamp timestamps safely to `[0, cutDuration]`, and merge broken subword tokens (tokens starting without a leading space get attached to the previous word cleanly with combined `[start, end]` timestamps!).
+
+### 3. POLISH AFTER EFFECTS (AE) CAPTION MOTION QUALITY
+- Keep all 5 AE kinetic motion presets (`AE Elastic Pop + Motion Blur`, `AE Mask Slide-Up Reveal`, `AE Viral Impact`, `AE Neon Glow Pill`, `AE Karaoke Wipe Fill`) running smoothly at 60fps from `masterVideoRef.current.currentTime`.
+- Make sure subword merging works properly so words never split weirdly mid-word (like `"head"` + `"shot"` popping separately), and verify auto-fit width scaling prevents long words from ever clipping off the sides of the 9:16 Reel.
+
+Ensure zero TypeScript errors and verify that the entire app mounts ONLY ONE `<video>` element from upload through export.

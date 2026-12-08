@@ -1,0 +1,57 @@
+Fix the broken video playback, fix the "Failed to load source video for export" error, fix inaccurate AI captions, and upgrade the caption renderer to real After Effects (AE)-style kinetic motion graphics—while keeping the app 100% ZERO-API-KEY and Render.com Static Site ready.
+
+### 1. PERMANENTLY FIX VIDEO NOT PLAYING & "FAILED TO LOAD SOURCE VIDEO FOR EXPORT"
+- **Fix Premature `blob:` URL Revocation (Root Cause of Both Bugs):**
+  - Store `videoFile: File | null` and `videoUrl: string | null` ONLY in top-level `App.tsx`.
+  - Create `URL.createObjectURL(file)` ONLY inside the `handleFileUpload(file)` callback, and ONLY revoke the *previous* `videoUrl` when the user uploads a *different* file. **NEVER** put `URL.revokeObjectURL(videoUrl)` inside a React `useEffect` cleanup (React StrictMode and stage transitions run effect cleanups immediately and destroy the video's `blob:` URL!).
+  - **NEVER** set `crossOrigin="anonymous"` on any `<video>` element loading a local `blob:` URL (it causes media load failures on mobile & desktop browsers).
+  - **NEVER** attach `audioCtx.createMediaElementSource(previewVideo)` to the live preview `<video>` element (suspended AudioContexts lock or silence preview playback). Let the preview `<video>` play its native browser audio directly!
+- **Bulletproof Playback on Cut Screen & 9:16 Studio:**
+  - Always attach `playsInline`, `preload="auto"`, and call `video.load()` only when `videoUrl` actually changes.
+  - When Play is clicked, await `video.play()` cleanly inside `try/catch`; if browser autoplay policy blocks unmuted playback on first load, catch cleanly and show a clear tap-to-play state instead of freezing.
+  - Ensure `requestAnimationFrame` draws the current video frame onto the 9:16 preview `<canvas>` whenever `video.readyState >= 2` (both while playing AND immediately on `loadeddata`, `seeked`, crop drag, or caption edit!).
+- **Fix `"Failed to load source video for export"` in `src/utils/videoExporter.ts`:**
+  - Pass `videoFile: File` directly into `exportReelVideo(videoFile, ...)`—NEVER rely on a potentially stale `videoUrl` string!
+  - Inside `exportReelVideo`, create a **brand-new hidden `<video>` element** (`muted = false`, `playsInline = true`, `preload = 'auto'`, NO `crossOrigin`), create a **fresh `const exportUrl = URL.createObjectURL(videoFile)`**, attach listeners BEFORE setting `exportVideo.src = exportUrl`, call `exportVideo.load()`, and wait for `loadeddata` / `canplay` (resolving immediately if `exportVideo.readyState >= 2`, with a clear 15-second timeout error if truly unreadable).
+  - Seek `exportVideo.currentTime = trimStart`, wait for `seeked`, connect `exportVideo` to a fresh `AudioContext` + `MediaStreamAudioDestinationNode` (for that hidden export video ONLY, never the preview video!), combine with `exportCanvas.captureStream(30)`, record until `trimEnd`, and revoke `exportUrl` + close export `AudioContext` strictly inside `finally {}`.
+
+### 2. REAL HIGH-ACCURACY HINGLISH & ENGLISH AI CAPTIONS (STOP WORTHLESS OUTPUT)
+- **Use Proven Indian Hinglish ONNX Models (`src/workers/whisperWorker.ts`):**
+  - Strictly configure `env.allowLocalModels = false; env.useBrowserCache = true;`.
+  - **Hinglish Mode (Hindi + English — Default):**
+    - Default Mobile & Laptop Model: **`'di12355/whisper-hinglish-swift-onnx'`** (Oriserve 550-hour Indian Hinglish fine-tune; fallback: `'ishaan-g/whisper-hinglish-swift_timestamped'`).
+    - Load with EXACT required precision:
+      `{ device: 'wasm', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' } }`
+      *(NEVER quantize the encoder to `q8` — `fp32` encoder preserves real accuracy!)*
+    - Call with EXACT required prompt token:
+      `{ language: 'en', task: 'transcribe', return_timestamps: 'word' }`
+      *(Prompting with `language: 'en'` is required by Oriserve Hinglish models to output accurate Romanized Hinglish + English directly with 20–40ms native word timestamps! Do NOT run a Devanagari transliterator on this model's output!)*
+    - Optional Desktop High-RAM Pro Toggle: **`'onnx-community/Whisper-Hindi2Hinglish-Apex-ONNX'`** (700h noisy Indian Hinglish SOTA model — PC only with clear RAM label).
+  - **English Only Mode:**
+    - Use `'onnx-community/whisper-base_timestamped'` (or `'onnx-community/whisper-small_timestamped'` on Desktop PC) with `dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' }` and `{ language: 'en', task: 'transcribe', return_timestamps: 'word' }`.
+  - Keep `env.backends.onnx.wasm.numThreads = isMobile ? 1 : Math.min(4, navigator.hardwareConcurrency || 2)` so mobile stays crash-free, slice clips longer than 25s into clean <=25s windows at quiet pauses (offsetting each window's word timestamps), and terminate the worker on mobile right after completion to free RAM.
+- **Exact 16,000 Hz Audio Integrity & Diagnostic Check (`src/utils/audioProcessor.ts`):**
+  - Always slice ONLY `[trimStart, trimEnd]`, downmix to mono, and ALWAYS resample via `new OfflineAudioContext(1, Math.max(1, Math.round(cutDuration * 16000)), 16000)` so the Float32Array is **guaranteed exact 16,000 Hz** (never 48kHz!).
+  - **DO NOT apply harsh low-pass/bandpass filters** that erase consonant speech! When "Focus on Streamer Voice" is ON, use ONLY a gentle `85Hz` high-pass filter (removes music bass rumble) + subtle `+3dB` vocal clarity peaking EQ at `2500Hz` + gentle peak normalization (to `0.92` only if audio is not silent).
+  - Add a **"🔊 Play AI Audio"** button in the Captions tab so the user can listen directly to the exact 16kHz trimmed audio buffer sent to Whisper and verify it is crystal-clear.
+  - Display a live model verification badge (`Loaded: whisper-hinglish-swift-onnx • 16kHz`) and **DELETE any mock/placeholder fallback captions** in all `catch` blocks—always show the real error clearly instead of fake words.
+  - Keep a **1-click Instant Script Auto-Sync** tab (paste exact Hinglish text → auto-syncs to audio vocal peaks in 0.1s) + **Optional BYOK Cloud Mode** in Settings (lets users optionally paste their own free Groq or Gemini key stored only in `localStorage` for 99% cloud accuracy on extreme background-music clips, while keeping default 100% Zero-API-Key).
+
+### 3. REAL AFTER EFFECTS (AE)-STYLE PRO ANIMATED CAPTIONS (`src/utils/canvasRenderer.ts`)
+Upgrade the 9:16 caption renderer from basic text to true **After Effects kinetic motion-graphics typography** running at 60fps:
+- Preload bold editor fonts (`Montserrat` 900, `Anton`, `Poppins` 800, `Rubik` 900, `Oswald` 700, `Bangers`) via `document.fonts.ready`.
+- Implement **5 Real After Effects Animation Presets** with authentic easing curves (not linear jumps):
+  1. **AE Elastic Pop + Motion Blur (Default):** Active spoken word blasts in using `easeOutBack` elastic overshoot (`0.65x → 1.22x → 1.04x`), renders a subtle 2-pass translucent motion-blur ghost trail during the first 90ms of word entrance, switches to the Active Highlight Color, and casts a soft outer neon bloom.
+  2. **AE Mask Slide-Up Reveal:** Words glide smoothly upward (`+28px → 0px`) out of an invisible horizontal clip mask (`ctx.save(); ctx.beginPath(); ctx.rect(...); ctx.clip();`) using snappy `easeOutExpo` easing—just like real After Effects track-matte kinetic captions.
+  3. **AE Viral Impact (Gaming / MrBeast Style):** Active word bursts `1.28x` larger with a subtle 3-frame micro impact shake (`±2.5px`), playful slight tilt (`±2.5°`), thick dual-layer black outline (`lineJoin = 'round'`), heavy 3D extruded drop shadow, and vibrant accent color flash.
+  4. **AE Neon Glow Pill (Fluid Morph):** Smoothly sliding rounded neon highlight box that interpolates (`lerp`) its X position and width seamlessly from word to word with layered outer glow bloom (`shadowBlur`).
+  5. **AE Karaoke Wipe Fill:** Smooth left-to-right color sweep clipping right across the active word in exact sync with its `[start, end]` progress (`0.0 → 1.0`).
+- **Pro Editor Typography Controls (Style Tab):**
+  - **AE Kinetic Italic Slant Toggle** (`ctx.transform(1, 0, -0.14, 1, 0, 0)` for sleek pro editor slant).
+  - **3D Extruded Shadow** slider (stacked offset shadow passes for depth that pops over bright gameplay/webcam).
+  - **Outer Glow / Neon Bloom** slider + **Dual-Color Gradient Text** toggle (vertical gradient fill on active word).
+  - **Auto-Fit Width Protection:** Measure every line with `ctx.measureText()` and auto-scale down cleanly if wider than 86% of the 9:16 frame so long Hinglish words NEVER clip off the edges.
+  - **Auto-Emoji Pop Toggle** (pops crisp emojis above hype words like `CLUTCH/OP/INSANE → 🔥`, `HEADSHOT → 🎯`, `WIN/KING → 👑`, `LOL/HAHA → 😂`, `BHAI/BRO → 🙌`) + **Creator `@Handle` Watermark**.
+  - Ensure all canvas font sizes, strokes, shadows, and motion offsets scale proportionally by `canvasWidth / 540` so the exported `1080x1920` MP4 matches the live `540x960` phone preview pixel-for-pixel!
+
+Ensure zero TypeScript errors, zero `blob:` revocation bugs, and test video playback + Hinglish transcription + 1080p export end-to-end.

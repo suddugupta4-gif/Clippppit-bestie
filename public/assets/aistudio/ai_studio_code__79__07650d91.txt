@@ -1,0 +1,34 @@
+Fix the bug where AI captions stop generating after 10–20 seconds so the app reliably transcribes full clips up to 60 seconds (and up to 90s) from start to finish—keeping it 100% ZERO-API-KEY, mobile-safe, and Render.com Static Site ready:
+
+### 1. REMOVE ANY 15s / 20s / 30s AUDIO TRUNCATION CAPS (`src/utils/audioProcessor.ts`)
+- Audit `audioProcessor.ts` and the transcription trigger to ensure there is NO hardcoded cap truncating audio to 15s, 20s, or 30s.
+- Allow full trimmed audio extraction up to **60 seconds** (hard safety limit: **90 seconds** on mobile; 60s of 16kHz mono Float32Array is only ~3.8MB RAM, completely safe on phones!).
+- Verify `audio16kHz.length === Math.round(cutDuration * 16000)` so the entire 60-second trimmed clip is actually sent to the worker.
+
+### 2. SEQUENTIAL 15-SECOND OVERLAPPING WINDOW ENGINE FOR FULL 60s CLIPS (`src/workers/whisperWorker.ts`)
+- **Why:** Whisper models only process <=30s per pass and often cut off at 10–20s on fast Hinglish speech when `max_new_tokens` is low or when a clip exceeds 25s.
+- Implement a clean **Manual Sequential Window Loop** covering the ENTIRE `audio16kHz` from `0.0s` to `cutDuration`:
+  - Window size: **`15.0 seconds`** (`240,000` samples at 16kHz)
+  - Step size: **`13.5 seconds`** (`1.5s` overlap between consecutive windows so words spoken right at the 15s/30s/45s boundary are NEVER cut in half!)
+  - Loop cleanly until `windowStart >= cutDuration`:
+    - `windowEnd = Math.min(cutDuration, windowStart + 15.0)`
+    - Slice `const slice = audio16kHz.subarray(Math.floor(windowStart * 16000), Math.floor(windowEnd * 16000))`
+    - Skip only if completely silent (`maxAbs < 0.008`).
+    - Run `asr(slice, { language: 'en', task: 'transcribe', return_timestamps: 'word', max_new_tokens: 256 })` (**DO NOT** pass `chunk_length_s` or `stride_length_s` since each slice is already `<= 15s`!).
+    - **Per-Window Recovery:** If a 15s slice has loud audio (`maxAbs >= 0.02`) and duration `>= 8s`, yet returns fewer than 3 words (early stop due to game SFX/music), automatically split just that 15s slice into two `8s` sub-slices (`0–8s` and `7–15s`) and run both!
+    - Offset every returned word's `[start, end]` by `+ windowStart` (clamped cleanly inside `[windowStart, windowEnd]`).
+- **Clean Boundary Stitching & Overlap Deduplication:**
+  - Between Window `k` (ending at `prevEnd`) and Window `k+1` (starting at `nextStart`, overlapping by `1.5s`):
+    - Use the overlap midpoint `seam = (nextStart + prevEnd) / 2`.
+    - Keep words from Window `k` whose center `(start + end) / 2 <= seam`, and words from Window `k+1` whose center `> seam`.
+    - Also deduplicate if the first word of Window `k+1` matches the last kept word of Window `k` (case-insensitive) within `0.5s` so no word ever doubles at a seam!
+- **Live Streaming Progress & Live Preview Updates:**
+  - After EACH 15-second window completes, immediately post a `{ type: 'progress', wordsSoFar, currentWindow, totalWindows, percent, timeRange }` message back to the UI so:
+    1. The progress bar updates smoothly (`Transcribing 0:00–0:15 (1/4)... → 0:15–0:30 (2/4)... → 0:30–0:45 (3/4)... → 0:45–1:00 (4/4)`).
+    2. Captions appear live as each section finishes, and the user can cancel anytime cleanly.
+
+### 3. VERIFY TIMESTAMPS COVER THE ENTIRE 60-SECOND CLIP
+- Make sure the Caption Renderer (`canvasRenderer.ts`), Timeline Caption Markers, Word Editor, Export `.SRT`, and Video Exporter all display and export ALL words cleanly across the full `0.0s → 60.0s` range (strictly using `relativeTime = Math.max(0, masterVideo.currentTime - trimStart) + syncOffsetSec`).
+- Show final coverage summary in the status pill after completion (e.g., `✓ 112 words synced across 0:00 → 0:58.4`).
+
+Keep the Android `safeFile` blob fix, single `<video>` element architecture, `di12355/whisper-hinglish-swift-onnx` model, and all AE caption animations intact with zero TypeScript errors.

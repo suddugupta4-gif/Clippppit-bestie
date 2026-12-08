@@ -1,0 +1,8 @@
+{
+  "name": "ClipCraft Studio",
+  "description": "Free, unlimited, browser-local AI video clipping and 9:16 vertical reel editor engineered for Hindi, Hinglish, and English streamers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

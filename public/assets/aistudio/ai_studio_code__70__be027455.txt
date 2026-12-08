@@ -1,0 +1,136 @@
+Build a flagship, studio-grade, 100% FREE, UNLIMITED, ZERO-RATE-LIMIT AI Video Clipping & Vertical 9:16 Reel Editor web app ("ClipCraft Studio")—designed with the polish of OpusClip, CapCut Web, and Linear—specifically engineered for Hindi, Hinglish (Hindi + English), and English streamers and short-form creators.
+
+CORE ARCHITECTURE RULES (100% FREE, UNLIMITED, ZERO CRASHES):
+1. ZERO shared API rate limits and ZERO server rendering cost: All video cropping, waveform analysis, vocal isolation DSP, AI transcription, Hinglish transliteration, 60fps spring-animated caption rendering, and 1080x1920 video exporting run 100% locally in the user's browser.
+2. Primary Unlimited AI Engine: `@huggingface/transformers` (Transformers.js) running quantized Whisper ONNX models inside a dedicated module Web Worker (`src/workers/whisperWorker.ts`) with WebGPU acceleration and automatic WASM fallback, cached permanently in the browser Cache API (`env.allowLocalModels = false; env.useBrowserCache = true;`).
+3. Optional Cloud Boost (BYOK): Include a sleek Settings modal where users can optionally paste *their own* free Google Gemini API key (stored strictly in `localStorage`) for instant cloud Hinglish transcription—ensuring zero shared website limits.
+4. Do NOT use `FFmpeg.wasm` (avoid SharedArrayBuffer/COOP-COEP crashes). Use HTML5 `<canvas>`, Web Audio API, and `MediaRecorder`.
+5. Modular Code Structure: Split logic cleanly into modular TypeScript files (`src/workers/whisperWorker.ts`, `src/utils/audioProcessor.ts`, `src/utils/hinglishEngine.ts`, `src/utils/canvasRenderer.ts`, `src/utils/videoExporter.ts`, and focused React UI components).
+
+---
+
+### 1. FLAGSHIP UI, DESIGN SYSTEM & FLUID MOTION
+Use `lucide-react` icons, `framer-motion` micro-interactions, and Tailwind CSS to create an ultra-refined dark creative studio aesthetic:
+- **Visual Theme:** Deep obsidian canvas (`#09090B`), elevated translucent glass panels (`bg-zinc-900/80 backdrop-blur-xl border border-white/10`), crisp 1px subtle dividers, refined typography (`Inter` UI font + `JetBrains Mono` for exact millisecond timecodes), and restrained electric cyan (`#06B6D4`) + violet (`#8B5CF6`) active states.
+- **Fluid Motion (`framer-motion`):** Smooth spring-animated tab indicator pills, gentle modal scale/fade entrances, smooth upload dropzone hover glow, animated progress rings/bars, and subtle tactile button press states (`whileTap={{ scale: 0.97 }}`).
+- **Landing / Empty State (Before Upload):** Instead of a boring blank box, show a gorgeous centered hero dropzone with animated gradient border, drag-and-drop video upload (MP4, MOV, WebM), instant feature badges (`∞ Unlimited Local AI`, `Hinglish + English`, `BG Music Vocal Focus`, `60fps Animations`), and a **"Load Demo Test Pattern"** button so users can even preview the editor layout immediately.
+- **Top Studio Header:**
+  - App Logo + **`∞ Unlimited • $0 Local Engine`** live hardware badge (shows `WebGPU Active` or `WASM Mode`).
+  - **Undo / Redo** buttons (`Ctrl+Z` / `Ctrl+Shift+Z`) tracking crop boxes, trim points, and caption edits.
+  - **Keyboard Shortcuts Guide (`?`)** popover (`Space` Play/Pause, `←/→` Step ±1 Frame, `I` Set Start Cut, `O` Set End Cut, `L` Toggle Loop).
+  - **Settings (BYOK)** button, **"Export .SRT"** button, and vibrant gradient **"Export 1080p Reel"** primary CTA button.
+
+---
+
+### 2. PRECISION SOURCE CROPPER & REALISTIC 9:16 REEL PREVIEW
+
+#### Left Panel — Precision FACECAM & CLIP Selector:
+- Displays the uploaded 16:9 horizontal video inside a crisp studio viewport.
+- Overlay **two precision interactive selection rectangles** with 8 resize handles (corners + edges), smooth dragging, and subtle frosted labels:
+  1. **FACECAM Box (Cyan `#06B6D4`):** Maps to the **TOP section** (or floating PiP window) of the 9:16 Reel.
+  2. **CLIP / GAMEPLAY Box (Violet `#8B5CF6`):** Maps to the **BOTTOM section** (or full background) of the 9:16 Reel.
+- **Precision Editing Aids:**
+  - Subtle **Rule-of-Thirds grid lines** visible while dragging/resizing a box.
+  - **Magnetic edge & center snapping** (snaps smoothly within 8px of video edges or center axis).
+  - Live pixel coordinate & aspect-ratio badge on the active box (`X, Y, W×H`).
+  - **Aspect Ratio Lock Toggle** (locks box proportions to match its exact target region on the 9:16 canvas so faces and gameplay NEVER stretch or distort).
+- **4 Pro Vertical Layout Presets:**
+  1. `50 / 50 Split` (Half Facecam Top, Half Clip Bottom — Default)
+  2. `38 / 62 Split` (Compact Facecam Top, Wide Gameplay Bottom)
+  3. `Floating PiP Cam` (Full 9:16 Gameplay + sleek rounded-corner Facecam floating in the top-center with subtle border & drop shadow)
+  4. `Full Clip Only` (100% 9:16 Gameplay crop)
+- **Seam Divider Polish:** Option to add a sleek 4px glowing or matte-black seam divider bar between Facecam and Gameplay.
+
+#### Center Panel — Realistic Phone Frame Live 9:16 Preview:
+- Render the live 60fps `1080x1920` HTML5 `<canvas>` inside a sleek, thin-bezel **Smartphone / Reel Preview Frame** with rounded corners.
+- **Platform Safe-Zone Toggle (`Reels / Shorts / TikTok Guides`):** Toggleable translucent wireframe overlay showing where Instagram/TikTok/YouTube right-side icons (like/comment/share) and bottom description sit—so creators can position their centered captions with 100% confidence they won't be blocked! (Overlay is preview-only and never baked into export.)
+
+---
+
+### 3. FRAME-ACCURATE WAVEFORM TIMELINE & CLIP CUTTER (BOTTOM BAR)
+Build a true precision NLE-style timeline bar below the preview:
+- **Real Audio Waveform Visualization:** Decode the uploaded video's audio once via `AudioContext` and render a crisp dual-mirror **amplitude waveform** on a Canvas across the timeline so users can visually spot exact speech spikes vs. silent/music parts.
+- **Exact Clip Cut Controls:**
+  - Smooth draggable **Start Cut Handle (Cyan)** and **End Cut Handle (Violet)** that dim out trimmed-off regions outside the active cut.
+  - Editable millisecond timecode inputs (`Start: 00:02.450`, `End: 00:24.120`, `Duration: 21.67s`).
+  - **Timeline Zoom Slider (`1x` to `8x`)** with horizontal scroll for razor-accurate cutting.
+  - **Frame-by-Frame Stepping buttons** (`-1 Frame` / `+1 Frame`, `±0.033s`), Play/Pause, `Set In (I)` / `Set Out (O)` buttons, Playback Speed (`0.5x`, `1x`, `1.5x`), and **"Loop Cut Clip"** toggle (default ON).
+- **Caption Markers on Timeline:** Once captions are generated, display mini clickable caption phrase blocks directly underneath the waveform so users can visually see caption-to-audio alignment!
+
+---
+
+### 4. MAXIMUM-ACCURACY FREE HINGLISH & ENGLISH CAPTION PIPELINE
+
+#### Step A: Free Vocal-Focus DSP & Anti-Hallucination VAD (`src/utils/audioProcessor.ts`)
+Before transcribing the trimmed clip (`trimStart` → `trimEnd`), process the audio cleanly at **16kHz Mono `Float32Array`** using `OfflineAudioContext`:
+1. **Streamer Vocal-Focus Chain (when "Focus on Streamer Voice / Reduce BG Music" is ON):**
+   - `BiquadFilterNode` High-Pass (`200Hz`, Q=1.2) → removes heavy bass, music kick drums, and rumble.
+   - `BiquadFilterNode` Low-Pass (`3800Hz`, Q=0.8) → strips cymbals, high synth melodies, and hiss.
+   - `BiquadFilterNode` Peaking Vocal Presence Boost (`1800Hz`, `+7dB`, Q=1.1) → brings human speech consonants clearly above background music.
+   - `DynamicsCompressorNode` (threshold `-24dB`, ratio `6`, fast attack) + **Peak Normalization** to `-1dB` so quiet speech is crystal clear for Whisper.
+   - Add a **"Strong BG Music Isolation"** mode that tightens the vocal bandpass (`260Hz–3200Hz`) and adds a soft spectral noise gate.
+2. **RMS Energy Profile & Silence / Music-Only VAD Gate:**
+   - Compute a 20ms-resolution vocal RMS energy curve of the filtered audio.
+   - Suppress ultra-low-energy silent sections (zeroing near-silent noise floors) before sending to Whisper so Whisper does NOT hallucinate phantom captions during quiet intros/outros.
+   - Keep the RMS energy curve in memory so we can **snap word start timestamps to exact vocal energy onsets** for ultra-tight audio sync!
+
+#### Step B: Unlimited Local Whisper Web Worker (`src/workers/whisperWorker.ts`)
+- Model presets selectable in UI (with cached status indicator & smooth download progress bar):
+  1. `Fast (Whisper Base)` → `onnx-community/whisper-base` (~150MB)
+  2. `Balanced Hinglish (Whisper Small — Recommended)` → `onnx-community/whisper-small` (~300MB)
+  3. `Pro Hinglish (Whisper Large-v3-Turbo, WebGPU)` → `onnx-community/whisper-large-v3-turbo` (~800MB, highest local Hinglish/Hindi accuracy)
+- Auto-detect WebGPU (`navigator.gpu`), gracefully fall back to WASM CPU (`q8`).
+- Run transcription strictly on the trimmed 16kHz Float32Array.
+- **Word-Level Timestamp & Energy-Snap Sync:**
+  - Attempt `{ return_timestamps: 'word', chunk_length_s: 28, stride_length_s: 5 }`.
+  - Wrap in `try/catch`: if a model/backend doesn't expose word cross-attention, automatically fall back to `{ return_timestamps: true }` and run a **Smart Energy-Guided Word Splitter** that aligns each phrase's words to vocal peaks in the RMS energy envelope proportional to syllable weight.
+  - Ensure all timestamps are strictly monotonic, clamped to `[0, clipDuration]`, and never overlap.
+
+#### Step C: Hinglish Engine & Hallucination Killer (`src/utils/hinglishEngine.ts`)
+- **Automatic Hallucination Filter:** Strip known Whisper artifacts (`[Music]`, `(Music)`, `♪`, `Thank you for watching`, `Subscribe`, or 3+ identical consecutive hallucinated words during music).
+- **3 Accurate Language Modes:**
+  1. **`Hinglish (Romanized)` (Default):** Transcribes with `language: 'hindi', task: 'transcribe'`, then converts every Devanagari token into **natural modern Reel-style Romanized Hinglish** using a comprehensive linguistic transliterator (proper consonant + matra vowel mapping, accurate Hindi final-schwa deletion so `कमल` → `kamal` not `kamala`, halant conjuncts, anusvara `n/m`, nukta `q/kh/gh/z/f`, PLUS a curated 150+ word natural Hinglish dictionary such as `भाई→Bhai`, `क्या→kya`, `नहीं→nahi`, `मैं→main`, `हूँ→hoon`, `है→hai`, `हैं→hain`, `ये→yeh`, `वो→woh`, `यार→yaar`, `अबे→abey`, `कैसे→kaise`, `क्यों→kyun`, `बहुत→bahut`, `सही→sahi`, `चलो→chalo`, `देखो→dekho`, `करो→karo`, `रहा→raha`, `गया→gaya`, `मज़ा→maza`, `बंदा→banda`, `मार→maar`, `रुक→ruk`) while leaving English words untouched!
+  2. **`English Only`:** `language: 'english', task: 'transcribe'`.
+  3. **`Hindi (Devanagari)`:** `language: 'hindi', task: 'transcribe'` keeping crisp Devanagari + English.
+- **Custom Slang & Auto-Replace Dictionary (Accuracy Booster):**
+  - Users can add custom word corrections / slang rules in the UI (e.g., `bgmi -> BGMI`, `bye -> bhai`, `bro -> Bro`, streamer names) that automatically apply to generated captions and can be re-applied with 1 click!
+
+---
+
+### 5. RIGHT PANEL — 3 STREAMLINED PRO TABS
+
+1. **Tab 1: Unlimited AI Captions**
+   - Engine selector: **`∞ Local Whisper AI (Unlimited)`** (default) vs **`BYOK Gemini Cloud (Own Key)`**.
+   - Local Model Picker (`Fast` / `Balanced Hinglish` / `Pro Large-v3-Turbo`), Language Mode (`Hinglish Romanized` / `English` / `Hindi Devanagari`).
+   - **"Focus on Streamer Voice (Reduce BG Music)"** toggle + Strength (`Balanced` / `Strong BG Music`).
+   - Collapsible **Custom Auto-Replace / Slang Rules** editor.
+   - Big gradient **"Generate Unlimited AI Captions"** button with animated multi-stage status + model cache progress bar.
+   - **Global Audio Sync Fine-Tune Slider** (`-300ms` to `+300ms`).
+
+2. **Tab 2: Precision Word-by-Word Editor (True 100% Accuracy)**
+   - Clean timeline-synced list of caption phrases (grouped by `wordsPerLine`).
+   - Clicking any phrase jumps the video playhead immediately to its start time.
+   - **Inline Word Editing:** Click any word chip to edit spelling/capitalization in place, toggle **"Highlight / Emphasis"** color on any specific word, delete word, insert word, or nudge an individual word's timing by **`-50ms` / `+50ms`** for surgical audio sync!
+   - **Find & Replace All** mini bar at top of editor (e.g., replace `"bye"` with `"bhai"` across the entire clip in one click).
+
+3. **Tab 3: Pro Fonts & 60fps Spring Animations**
+   - Preload 6 viral Google Fonts (`Montserrat` 900 Black, `Anton`, `Poppins` 800 ExtraBold, `Rubik` 900 Black, `Bangers`, `Oswald` 700 Bold) and ensure `document.fonts.ready` before drawing.
+   - **5 Signature 60fps Motion-Graphics Presets** (rendered on Canvas using smooth damped spring math, crisp thick outlines, and layered shadows):
+     1. **Hormozi Word Pop (Default):** 2–4 words centered; active spoken word springs to `1.22x` scale with Active Highlight Color + subtle glow.
+     2. **Beast Bounce & Tilt:** Active word pops in with playful slight spring tilt (`±3°`) + ultra-bold black outline & 3D drop shadow.
+     3. **Karaoke Pill Spotlight:** Smoothly gliding rounded neon pill background that animates smoothly from word to word across the phrase.
+     4. **Karaoke Fill Swipe:** Unspoken words stay dim white (`rgba(255,255,255,0.6)`), sweeping smoothly into vibrant solid highlight color as each word is spoken.
+     5. **Clean Studio Minimal:** Sleek modern uppercase with soft dark frosted backdrop pill and subtle word-by-word fade.
+   - **Auto-Hype Word Coloring Toggle:** Automatically highlights exciting streamer/Hinglish keywords (`CLUTCH`, `OP`, `INSANE`, `HEADSHOT`, `BHAI`, `GOD`, `CRAZY`, `NO WAY`, `WIN`, `OMG`, `BRO`) in a secondary Accent Color!
+   - Full Controls: Font Picker, Font Size (`44px`–`115px`), Words Per Line (`1`–`4`), ALL CAPS toggle, Text Color, Active Word Color presets (`#FFE600`, `#00FF66`, `#00E5FF`, `#FF3B6B`, `#A855F7` + custom color picker), Outline Thickness, Shadow/Glow Intensity, and **Vertical Y-Position Slider** (default `50%` dead center, with quick `Top / Center / Bottom` snap buttons).
+
+---
+
+### 6. UNLIMITED 1080x1920 REEL EXPORT (`src/utils/videoExporter.ts`)
+When clicking **"Export 1080p Reel"**:
+- Open a sleek Export Modal showing quality selector (`1080×1920 Full HD 30fps` or `720×1280 Fast`), optional checkbox **"Export with Cleaned Vocal Audio"** (off by default to preserve original audio quality), and real-time export preview/progress ring (`0% → 100%`) with Estimated Time Remaining & Cancel button.
+- Render on a dedicated offscreen `1080x1920` `<canvas>` with high-quality image smoothing (`imageSmoothingQuality = 'high'`), drawing the exact selected layout (Split 50/50, 38/62, PiP Cam, or Full Clip), seam divider, and exact 60fps spring-animated centered captions synced cleanly to playback time.
+- Capture video stream via `canvas.captureStream(30)` + synced audio via Web Audio `MediaStreamAudioDestinationNode` (zero double-audio echo), record via `MediaRecorder` at `10_000_000` bps preferring `video/mp4;codecs=avc1,mp4a` → `video/mp4` → `video/webm;codecs=vp9,opus` → `video/webm`.
+- Automatically trigger direct download (`clipcraft-hinglish-reel.mp4` / `.webm`) upon completion, plus 1-click **"Download .SRT"** and **"Copy Transcript"** buttons.
+
+Ensure clean TypeScript types with zero compile errors, thorough cleanup of Workers/ObjectURLs/AudioContexts, graceful error boundaries, and zero rate limits.

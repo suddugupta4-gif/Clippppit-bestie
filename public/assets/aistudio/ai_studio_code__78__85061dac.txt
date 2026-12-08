@@ -1,0 +1,26 @@
+Fix the Android Chrome "NotReadableError: The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired" error permanently:
+
+### 1. IMMEDIATELY DETACH UPLOADED FILE FROM ANDROID'S EXPIRING `content://` URI
+- Inside the file upload handler (`handleFileUpload` / `<input type="file" onChange>`):
+  1. Show a brief `"Loading clip into memory..."` state while reading.
+  2. **BEFORE** clearing `e.target.value = ''`, immediately read the file bytes while Android's gallery permission is fresh and wrap them into a permanent browser-owned `File`/`Blob`:
+     ```ts
+     const rawBuffer = await selectedFile.arrayBuffer();
+     const safeBlob = new Blob([rawBuffer], {
+       type: selectedFile.type || 'video/mp4',
+     });
+     const safeFile = new File([safeBlob], selectedFile.name, {
+       type: selectedFile.type || 'video/mp4',
+       lastModified: selectedFile.lastModified,
+     });
+     ```
+  3. ONLY **AFTER** `safeFile` is created, reset `e.target.value = ''`.
+  4. Store `safeFile` (NOT the raw `selectedFile` from the `<input>`!) in top-level `App` state, and generate `videoUrl = URL.createObjectURL(safeBlob)` from that exact in-memory `safeBlob`.
+  5. Keep a clear memory safeguard for mobile: if `selectedFile.size > 150 * 1024 * 1024` (150MB) on mobile, warn the user gently that clips under 100MB work fastest on mobile RAM, and fall back to reading via `fetch(videoUrl).then(r => r.arrayBuffer())`.
+
+### 2. SAFE AUDIO EXTRACTION FALLBACK (`src/utils/audioProcessor.ts`)
+- When extracting trimmed audio for transcription, always read bytes from the cached `safeFile` (`await safeFile.arrayBuffer()`), and if that ever throws `NotReadableError`, automatically fall back to `await (await fetch(videoUrl)).arrayBuffer()`.
+- If a file still cannot be read (e.g., cloud-only Google Drive video that wasn't downloaded locally on the phone), catch `NotReadableError` cleanly and show a friendly message: `"Android lost access to this file (common with cloud/Drive videos). Tap Re-select Clip from local device storage."` with a 1-tap Re-select button.
+
+### 3. DO NOT BREAK ANYTHING ELSE
+- Keep the single `<video>` element architecture, the 2-step Cut → 9:16 Studio flow, `di12355/whisper-hinglish-swift-onnx`, the 6-second sliding-window recovery, and all AE caption animations intact with zero TypeScript errors.

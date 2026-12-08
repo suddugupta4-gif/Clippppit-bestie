@@ -1,0 +1,45 @@
+Fix the mobile Chrome Out-of-Memory ("Aw, Snap!" sad-face tab crash) when tapping "Transcribe Captions", and drastically improve transcription speed, Hinglish/English accuracy, and word-level audio sync—keeping the app 100% ZERO-API-KEY and Render.com Static Site ready.
+
+### 1. ELIMINATE THE MOBILE OOM CRASH (MEMORY-SAFE AUDIO + WORKER ARCHITECTURE)
+- **6× Lower RAM Audio Extraction (`src/utils/audioProcessor.ts`):**
+  - When extracting audio for transcription, create `new AudioContext({ sampleRate: 16000 })` directly (so the browser decodes at 16kHz instead of 48kHz, cutting RAM usage by ~6× immediately!).
+  - Immediately extract ONLY the trimmed segment (`trimStart` → `trimEnd`) into a single mono `Float32Array`, then IMMEDIATELY call `await audioCtx.close()` and release (`null`) the raw `ArrayBuffer` and full `AudioBuffer` BEFORE starting the Whisper Web Worker.
+  - Keep a hard safety cap: if a clip is longer than 90 seconds on mobile, warn the user to trim a shorter highlight (under 60s) for instant mobile processing.
+- **Auto-Detect Mobile / Low-RAM Devices in `whisperWorker.ts`:**
+  - Detect mobile/low-memory devices: `const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || ((navigator as any).deviceMemory && (navigator as any).deviceMemory <= 4);`
+  - **CRITICAL WASM RAM LIMITER:** Inside `whisperWorker.ts`, set:
+    `env.allowLocalModels = false;`
+    `env.useBrowserCache = true;`
+    On mobile/low-RAM devices, FORCE single-threaded WASM (`env.backends.onnx.wasm.numThreads = 1; env.backends.onnx.wasm.proxy = false;`), FORCE `device: 'wasm'`, and default to **`onnx-community/whisper-base` (~77MB, `dtype: 'q8'`)** or **`onnx-community/whisper-tiny` (~41MB, `dtype: 'q8'`)**—NEVER run WebGPU or `whisper-large-v3-turbo` on mobile (disable or show a "Desktop GPU Only" badge so mobile tabs NEVER crash!).
+  - If `dtype: 'q8'` fails session creation on any browser, automatically retry once with `dtype: 'fp32'` on `whisper-tiny` (tiny `fp32` is still lightweight and works on 100% of ONNX runtimes).
+  - Transfer the audio `Float32Array` to the Worker using **Transferable Objects** (`worker.postMessage({ ... }, [audio.buffer])`) for zero extra RAM copy.
+  - **Automatic RAM Release:** As soon as transcription completes (or is cancelled), call `worker.terminate()` on mobile devices to immediately free 100% of the ONNX WASM memory back to the OS so editing and 1080p export never crash!
+
+### 2. 4× FASTER SPEED, HIGHER ACCURACY & ZERO-OOM VAD MICRO-CHUNKING
+- **DO NOT use `return_timestamps: 'word'`** (it causes massive cross-attention memory spikes and crashes mobile browsers).
+- Instead, implement a **Fast Vocal-Activity Detection (VAD) Micro-Chunking Pipeline**:
+  1. Run the free Web Audio Vocal-Focus DSP filter (200Hz High-Pass + 3800Hz Low-Pass + 1800Hz Vocal Boost + DynamicsCompressor + Peak Normalize) on the trimmed 16kHz mono `Float32Array`.
+  2. Compute a 20ms RMS vocal energy curve and automatically detect **active speech segments** separated by brief pauses (`>= 250ms` below adaptive energy threshold), automatically skipping silent or pure background-music intros/outros! Split any long continuous speech block cleanly at its quietest valley so every segment is **2 to 8 seconds long** (with `120ms` padding on start/end so first/last syllables are never clipped).
+  3. Send these short speech segments sequentially to the Whisper Web Worker with `{ language: mode === 'english' ? 'english' : 'hindi', task: 'transcribe', return_timestamps: false, max_new_tokens: 96, condition_on_previous_text: false }`.
+     - Because each segment is short (2–8s) and pure speech:
+       - Inference is **3×–5× faster** and uses **minimal RAM** (zero OOM crash!).
+       - Zero long-audio hallucination loops!
+       - **Live Streaming Captions:** Post each completed segment back to the UI immediately so the user sees captions appearing live (`Transcribing speech segment 2 of 6...`) with a working **Cancel** button!
+
+### 3. PINPOINT WORD-LEVEL AUDIO SYNC (ENERGY-PEAK FORCED ALIGNER)
+- For each transcribed speech segment with exact known window `[segStart, segEnd]`:
+  1. Clean hallucinations (`[Music]`, `(Music)`, `♪`, repeated filler loops) and run the upgraded **Natural Romanized Hinglish Transliterator** (accurate final-schwa deletion + 150+ natural Hinglish streamer words dictionary + Custom Auto-Replace rules) when `Hinglish (Romanized)` mode is active.
+  2. Distribute exact word-level `start` and `end` timestamps inside `[segStart, segEnd]` using a **Vocal-Peak Forced Aligner**:
+     - Trim leading/trailing silence inside `[segStart, segEnd]` using the 20ms RMS energy curve so the first word starts on the **exact millisecond the voice begins** and the last word ends on the **exact millisecond the voice stops**.
+     - Detect any mini internal pauses (`>= 120ms` energy dips) inside the segment and anchor word boundaries to those exact pauses.
+     - Weight each word's duration proportionally to its spoken syllable count (counting vowel clusters, with minimum 120ms per word) so short words (`"ka"`, `"to"`, `"is"`) move quickly and longer words (`"headshot"`, `"samajh"`, `"insane"`) hold naturally in tight sync with the streamer's voice!
+- Ensure the Global Audio Sync Slider (`-400ms` to `+400ms`) applies live in real time to the 9:16 preview AND final exported video.
+
+### 4. IMPROVED MOBILE MODEL PICKER & PROGRESS FEEDBACK
+- In the AI Captions tab, show clean, honest speed/RAM labels:
+  - **`Lite Mobile (Whisper Tiny ~41MB)`** — Fastest & guaranteed zero-crash on phones (Default on Mobile).
+  - **`Balanced Hinglish (Whisper Base ~77MB)`** — Best Hinglish accuracy for phones & laptops.
+  - **`Studio Hinglish (Whisper Small ~249MB)`** — Highest accuracy (Desktop PC recommended; show gentle RAM warning if tapped on mobile).
+- Keep the **Instant Script Auto-Sync** tab right beside AI Captions (zero download, instant vocal-peak sync) for 100% accuracy anytime.
+
+Verify zero TypeScript errors, zero memory leaks, and test transcription cleanly so mobile Chrome never shows the "Aw, Snap!" crash page.

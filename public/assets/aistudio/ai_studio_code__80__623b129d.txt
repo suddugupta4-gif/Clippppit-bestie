@@ -1,0 +1,35 @@
+Apply this final production polish to maximize Hinglish/English caption accuracy, expand the After Effects (AE) caption animations to 8 pro presets, and prepare the project for 100% free forever static hosting (Cloudflare Pages / Render Static Site)—keeping the app 100% ZERO-API-KEY, single `<video>` element, and 60-second safe:
+
+### 1. NEXT-LEVEL HINGLISH & ENGLISH CAPTION ACCURACY + SMART SYNC
+- **Vocal-Onset Micro-Snap (`src/utils/audioProcessor.ts` & `whisperWorker.ts`):**
+  - After Whisper returns word-level `[start, end]` timestamps, inspect the 15ms vocal RMS energy curve within `±120ms` of each word's start timestamp and gently snap the start time to the actual voice onset peak—eliminating typical 80–150ms early/late Whisper sync jitter!
+- **Smarter Subword, Contraction & Gaming Slang Cleanup:**
+  - Properly merge broken BPE subwords & contractions (`"don"` + `"'t"` → `"don't"`, `"head"` + `"shot"` → `"headshot"`, `"bhai"` + `"ya"` → `"bhaiya"`) combining their `[start, end]` spans cleanly.
+  - Normalize Hinglish & gaming terms automatically (`"bgmi" → "BGMI"`, `"ff" → "FF"`, `"op" → "OP"`, `"1v4" → "1v4"`, `"awm" → "AWM"`, `"mp40" → "MP40"`, `"clutch" → "CLUTCH"`, clean sentence-start capitalization).
+  - Persist the user's **Custom Auto-Replace / Slang Rules** in `localStorage` so their streamer name, clan tag, and custom Hinglish spellings stay saved across sessions!
+- **Smart Pause-Aware Caption Grouping (`canvasRenderer.ts`):**
+  - Instead of blindly cutting every N words across two different sentences, automatically start a fresh caption phrase whenever there is a speech pause `>= 0.35s` OR sentence punctuation (`.`, `?`, `!`), while still respecting the user's `Words Per Line` max limit (`1–4`).
+- **Quick Accuracy Polish Bar (in Edit Words Tab):**
+  - Add 1-tap utility buttons: **`Remove Fillers (uh/um)`**, **`Fix Capitalization`**, and **`Nudge All ±50ms`** buttons for effortless 100% perfection.
+
+### 2. UPGRADE TO 8 REAL AFTER EFFECTS (AE) & VIRAL REEL ANIMATIONS (`src/utils/canvasRenderer.ts`)
+Upgrade the 60fps canvas engine with **smooth 60ms phrase entrance/exit fades** (so phrases never snap harshly on/off) and **8 Pro Creator Animation Presets**:
+1. **AE Elastic Pop + Motion Blur:** Active word snaps in via `easeOutBack` (`0.65x → 1.22x → 1.04x`) with a 2-pass directional motion-blur ghost trail on entrance + soft neon glow.
+2. **AE Mask Slide-Up Reveal:** Words glide smoothly upward out of a horizontal clip-mask (`ctx.clip()`) with snappy `easeOutExpo` motion.
+3. **AE Viral Impact (Gaming / MrBeast):** Active word punches to `1.28x` with 3-frame micro-shake (`±2.5px`), playful slight tilt, thick dual-layer black stroke, and 3D extruded shadow.
+4. **AE Neon Glow Pill (Fluid Morph):** Smoothly sliding glowing rounded neon highlight box (`lerp` X & width) with layered outer bloom aura.
+5. **AE Karaoke Wipe Fill:** Exact millisecond left-to-right color sweep across the active spoken word.
+6. **Rapid-Fire 1-Word Hero Pop (NEW):** Forces massive bold single-word focus dead-center with punchy zoom-in + subtle radial glow behind the word (viral Shorts/Reels hook style).
+7. **Clean Glass Creator Box (NEW):** Sleek translucent frosted dark rounded card (`rgba(10,10,15,0.68)` + subtle `1px` white/15 border) behind crisp animated words (modern podcast/explainer style).
+8. **Dual-Color Alternating Hype (NEW):** Automatically alternates every active word between two vibrant neon colors (e.g., Neon Yellow `#FFE600` ↔ Electric Cyan `#00E5FF` or Neon Green `#00FF66`) with crisp spring pop + outline.
+
+- **Extra Pro Editor Controls (Style & FX Tab):**
+  - **Active Word Neon Underline** toggle (draws a sleek animated glowing bar under the spoken word).
+  - **Kinetic Italic Slant (`-7°`)** toggle, **3D Extruded Shadow** slider, **Neon Glow Bloom** slider, **Auto-Emoji Pop** toggle, and **Creator `@Handle` Watermark**.
+  - **Save My Style Preset** button (saves the user's favorite Font + Animation + Colors + Y-Position in `localStorage` so it loads automatically next time!).
+  - Keep **Auto-Fit Width Protection** (`86%` max canvas width) and proportional `canvasWidth / 540` scaling so exported `720p/1080p` videos look identical to the live preview.
+
+### 3. MAKE PROJECT 100% STATIC-HOSTING READY (CLOUDFLARE PAGES & RENDER)
+- Add `public/_redirects` containing exactly: `/* /index.html 200` (ensures SPA routing never shows 404 on Cloudflare Pages or Netlify).
+- Ensure `vite.config.ts` includes `worker: { format: 'es' }` and clean static asset bundling with ZERO server dependencies, ZERO `.env` variables, and ZERO API keys.
+- Run a clean TypeScript check to confirm zero errors across all files.

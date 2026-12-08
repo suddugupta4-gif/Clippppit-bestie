@@ -1,0 +1,45 @@
+Audit and upgrade the existing app WITHOUT breaking the 2-step workflow (Upload → Clip Cut Screen → Editing Dashboard) and keeping it 100% ZERO-API-KEY, 100% client-side, and Render.com Static Site ready. Apply these 6 high-impact upgrades cleanly:
+
+### 1. TRUE ZERO-LAG PERFORMANCE & SMOOTHNESS FIX
+- Audit all `requestAnimationFrame` loops and `video` event listeners: REMOVE any high-frequency React `setState` calls running on every frame (like `setCurrentTime` firing 30–60 times/sec). Keep live time, playhead position, and spring animation states inside `useRef`, updating the `<canvas>`, timecode text ref, and scrubber playhead DOM style (`transform: translateX(...)`) directly for silky-smooth 60fps with zero React lag.
+- Ensure the live 9:16 phone preview `<canvas>` renders at lightweight `540x960` (high-DPI scaled via CSS) and switches to full `1080x1920` ONLY during export.
+- Optimize FACECAM and CLIP crop boxes to store **normalized `0..1` percentage coordinates** (instead of fragile raw screen pixels) and attach a `ResizeObserver` to the source video container so resizing the browser window NEVER shifts or misaligns the FACECAM or CLIP crop boxes.
+
+### 2. SURGICAL EDITING PRECISION (CUT SCREEN + DASHBOARD)
+- **Upgrade Stage 1 (Clip Cut Screen):**
+  - Allow dragging the **highlighted middle bar** between the Cyan Start Handle and Violet End Handle to slide the entire selected clip window smoothly along the waveform while keeping the exact same duration (e.g., sliding a 30s window effortlessly across a 5-minute video).
+  - Allow clicking/dragging anywhere directly on the audio waveform to seek instantaneously.
+- **Upgrade Stage 2 (Editing Dashboard):**
+  - Allow **direct vertical dragging of captions right on the 9:16 Phone Preview** (in addition to the Y-Position slider) with a subtle horizontal center-snap guide line at 50% height!
+  - Fix global keyboard shortcuts (`Space` Play/Pause, `←/→` step ±1 frame, `I`/`O` set trim in/out, `Ctrl+Z` / `Ctrl+Shift+Z` Undo/Redo) so they work smoothly everywhere EXCEPT when the user is typing inside an `<input>` or `<textarea>`.
+  - Make the Editing Dashboard fit cleanly inside standard laptop viewports (`1366x768` and `1440x900`) with independent sleek thin scrollbars inside the right panel so the Phone Preview stays pinned and visible at all times.
+
+### 3. MASSIVE HINGLISH & ENGLISH ACCURACY + RELIABILITY UPGRADE
+- **Bulletproof WebGPU → WASM Failsafe in `whisperWorker.ts`:**
+  - Wrap model loading and inference in robust error handling: if WebGPU initialization or shader compilation fails on the user's GPU/browser, automatically fall back to WASM (`dtype: 'q8'`) and show a subtle status badge instead of hanging or crashing.
+  - Add a **Cancel Transcription** button inside the loading state.
+- **Stronger BG Music Filtering & Anti-Hallucination:**
+  - Upgrade the vocal-focus DSP chain in `audioProcessor.ts` with a gentle **Vocal RMS Noise Gate** that zeroes out music-only/silent segments before sending the 16kHz mono Float32Array to Whisper—preventing Whisper from hallucinating fake words during loud background music intros/outros.
+  - Improve the **Hallucination Killer** to automatically remove Whisper artifacts (`[Music]`, `(laughter)`, `♪`, subtitle credits, and repeated 3+ word loops) and tighten word timestamps by snapping word starts to local vocal energy onsets.
+- **Sharper Natural Romanized Hinglish (`hinglishEngine.ts`):**
+  - Fix common transliteration artifacts (eliminate awkward trailing `"a"` sounds via proper Hindi schwa deletion so words read like `"bhai"`, `"kya"`, `"karna"`, `"banda"`, `"samajh"`, `"dekho"`, `"ekdum"`, `"matlab"`, `"bhai log"`, `"arey"`, `"yaar"` instead of stiff phonetic spelling).
+  - Preserve English words, numbers, and gaming slang cleanly, and ensure the **Custom Auto-Replace / Slang Rules** apply instantaneously (case-insensitive whole-word matching) whenever edited.
+
+### 4. NEXT-LEVEL 60FPS CAPTION MOTION GRAPHICS & CREATOR EXTRAS
+- **Auto-Fit Text Safety (Zero Clipping):** Measure every caption line with `ctx.measureText()` before drawing; if a phrase exceeds 86% of the 9:16 canvas width, automatically scale down the font size proportionally for that line so long Hinglish words NEVER get cut off on the left/right edges!
+- **Smarter Motion Physics:**
+  - Upgrade **Karaoke Pill Spotlight** so the glowing neon pill smoothly interpolates (`lerp`) its X-position and width from the previous word to the current word instead of jumping abruptly.
+  - Use clean layered rendering (`lineJoin = 'round'`, `miterLimit = 2`) for crisp, spike-free thick black outlines and soft drop shadows.
+- **2 High-Value Creator Polish Toggles (in Style Tab):**
+  1. **Auto-Emoji Pop Toggle (Optional):** Automatically pops a crisp matching emoji right above hype words (e.g., `CLUTCH/OP/INSANE → 🔥`, `HEADSHOT/AIM → 🎯`, `WIN/GOD → 👑`, `LAUGH/HAHA/LOL → 😂`, `DEAD/RIP → 💀`, `BHAI/BRO → 🙌`).
+  2. **Creator Watermark / `@Handle` Overlay:** Optional clean text watermark (e.g., `@YourChannel`) with opacity slider and position selector (`Top-Left`, `Top-Right`, `Above Captions`, `Bottom-Center`) that renders cleanly on both preview and exported 1080p Reel.
+
+### 5. ROCK-SOLID MULTIPLE-EXPORT FIX (NO SILENT VIDEO / NO 2ND-EXPORT CRASH)
+- Audit `videoExporter.ts` and Web Audio routing:
+  - Fix the classic browser `InvalidStateError` bug where calling `audioCtx.createMediaElementSource(video)` more than once crashes the 2nd export! Cache the `MediaElementAudioSourceNode` once per `<video>` element (or use a dedicated hidden export `<video>` clone created cleanly per export and disposed afterward) so users can export **unlimited times in a row** with guaranteed synced audio every single time.
+  - Ensure the exported `1080x1920` video matches the exact font proportions, outline thickness, shadow blur, and animation scaling of the `540x960` preview (scale all pixel-based caption metrics cleanly by `canvasWidth / 540`).
+  - Include a **Preview Exported Video** mini player inside the Export Completed modal so the user can immediately verify audio sync before downloading.
+
+### 6. RENDER.COM STATIC SITE BUILD VERIFICATION
+- Verify `vite.config.ts` includes `worker: { format: 'es' }` so the Transformers.js Web Worker bundles cleanly with zero errors during `npm run build`.
+- Ensure zero unused imports, zero TypeScript errors, zero `process.env` / API key dependencies, and proper cleanup of all `ObjectURL`s, `ResizeObserver`s, and Web Workers on unmount.

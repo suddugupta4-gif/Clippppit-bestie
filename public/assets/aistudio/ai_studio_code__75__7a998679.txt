@@ -1,0 +1,56 @@
+OVERHAUL the AI caption transcription system to fix worthless / inaccurate captions and achieve real, accurate, tightly synced Hinglish & English captions directly from the user's video—while keeping it 100% ZERO-API-KEY, Render.com Static Site ready, and crash-free on mobile.
+
+### 1. SWITCH TO A REAL PURPOSE-BUILT HINGLISH ONNX MODEL (`src/workers/whisperWorker.ts`)
+- Stop using `whisper-tiny` or generic `whisper-base` for Hinglish (they have >80% error rate on Indian Hinglish).
+- Use `@huggingface/transformers` inside the Web Worker (`env.allowLocalModels = false; env.useBrowserCache = true;`) with these exact verified Hugging Face ONNX models and precision settings:
+  1. **For `Hinglish (Hindi + English)` Mode (Default):**
+     - Primary model ID: `'di12355/whisper-hinglish-swift-onnx'` (Oriserve Whisper-Hindi2Hinglish-Swift trained on 550h Indian Hinglish; fallback if unreachable: `'ishaan-g/whisper-hinglish-swift_timestamped'`).
+     - **CRITICAL DTYPE SETTING (DO NOT QUANTIZE ENCODER):** Load with:
+       ```ts
+       {
+         device: 'wasm',
+         dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' },
+       }
+       ```
+       *(An 8-bit encoder destroys accuracy; fp32 encoder + q8 decoder is only ~135MB total and preserves full accuracy.)*
+     - **CRITICAL LANGUAGE TOKEN:** This Hinglish fine-tune MUST be called with:
+       ```ts
+       {
+         language: 'en',
+         task: 'transcribe',
+         return_timestamps: 'word',
+       }
+       ```
+       *(Prompting with `language: 'en'` makes it output clean, natural Romanized Hinglish + English directly with native 20–40ms word timestamps—do NOT run a Devanagari transliterator on its output!)*
+  2. **For `English Only` Mode:**
+     - Model ID: `'onnx-community/whisper-base_timestamped'` (or `'onnx-community/whisper-small_timestamped'` on desktop PC if user selects Pro).
+     - Load with `dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' }` and call with `{ language: 'en', task: 'transcribe', return_timestamps: 'word' }`.
+  3. **For `Hindi (Devanagari)` Mode:**
+     - Model ID: `'onnx-community/whisper-hindi-small-ONNX'` (desktop recommended) with `{ language: 'hi', task: 'transcribe', return_timestamps: true }`.
+- **Mobile Memory Safety (Zero "Aw, Snap!" Crash):**
+  - On mobile/low-RAM devices (`isMobile`), set `env.backends.onnx.wasm.numThreads = 1; env.backends.onnx.wasm.proxy = false;`.
+  - Pass audio in clean speech windows of **<= 25 seconds** (split longer clips cleanly at quiet pauses into 15–25s windows, adding each window's exact offset to every returned word's `[start, end]` timestamp).
+  - If `return_timestamps: 'word'` ever throws on a fallback model, cleanly catch and retry with `return_timestamps: true` + proportional syllable word timing—NEVER silently return fake/mock captions!
+  - Immediately call `worker.terminate()` after transcription finishes on mobile to release RAM.
+
+### 2. FIX AUDIO EXTRACTION BUGS THAT CAUSE GIBBERISH (`src/utils/audioProcessor.ts`)
+- **GUARANTEED EXACT 16,000 Hz MONO RESAMPLING:**
+  - NEVER assume `new AudioContext({ sampleRate: 16000 })` actually decoded at 16kHz (many Android browsers ignore it and return 48kHz, which slows audio 3× and causes 100% gibberish!).
+  - Always check `decodedBuffer.sampleRate`. Slice strictly `[trimStart, trimEnd]`, downmix to mono, and ALWAYS resample via `new OfflineAudioContext(1, Math.max(1, Math.round(sliceDuration * 16000)), 16000)` whenever `decodedBuffer.sampleRate !== 16000`. Verify the final `Float32Array.length` equals `Math.round(cutDuration * 16000)`.
+  - Immediately close `AudioContext` and nullify `ArrayBuffer`/`AudioBuffer` before launching the Worker.
+- **STOP DESTROYING SPEECH WITH HARSH FILTERS:**
+  - REMOVE any `3200Hz` or `3800Hz` low-pass filter and REMOVE aggressive noise gates that cut off consonants or soft syllables! Whisper needs full 16kHz bandwidth (`80Hz–8000Hz`) to hear `"s"`, `"sh"`, `"t"`, `"ch"`, `"k"` accurately.
+  - When **"Focus on Streamer Voice (Reduce BG Music)"** is ON, apply ONLY a gentle, Whisper-safe vocal clarity chain:
+    - Gentle `85Hz` High-Pass filter (removes sub-bass music thump/rumble without touching voice).
+    - Mild `+3dB` Vocal Clarity shelf/peak at `2500Hz` (Q=0.8).
+    - Gentle Compressor (`threshold: -20, ratio: 3`) + **Safe Peak Normalization** (scale peak to `0.92` ONLY if `maxAbs > 0.008`, NEVER amplify pure silence into loud static!).
+  - When **"Reduce BG Music"** is OFF, pass clean peak-normalized 16kHz raw mono audio straight to Whisper.
+
+### 3. REMOVE ALL FAKE/MOCK CAPTIONS + ADD "LISTEN TO AI AUDIO" DIAGNOSTIC
+- Search the entire codebase and **DELETE any hardcoded/demo/fallback caption arrays** in error handlers. If the model fails to download or transcribe, display the exact real error message clearly in a red alert box with a Retry button.
+- Add a small **"🔊 Test AI Audio"** play button right inside the Captions tab (after extraction) so the user can listen to the exact 16kHz trimmed audio slice sent to the AI and instantly verify it is clear, un-distorted, and matches their exact cut clip!
+- **Parse Word Timestamps Accurately:**
+  - Read `result.chunks` returned by Transformers.js (`chunk.text` and `chunk.timestamp: [start, end]`). Handle `null` end timestamps safely (set `end = nextChunk.start` or `start + 0.35`), trim whitespace, drop empty/punctuation-only tokens, filter out known Whisper silence hallucinations (`[Music]`, `(Music)`, `♪`, `Thank you for watching`), and preserve exact `start`/`end` times relative to `trimStart` (`0.00` → `cutDuration`).
+  - Keep the **Global Audio Sync Offset Slider** (`-400ms` to `+400ms`) and the **100% Accuracy Word Editor** working seamlessly on top of the real generated words.
+
+Verify zero TypeScript errors, zero fake captions, exact 16kHz audio resampling, and clean word-synced Hinglish output directly from the uploaded video.
