@@ -16,6 +16,7 @@
       "/manifest.webmanifest",
       "/sw.js",
       "/icons/*",
+      "/screenshots/*",
       "/.well-known/*"
     ]
   }

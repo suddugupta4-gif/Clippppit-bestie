@@ -769,6 +769,9 @@ async function handlePwaStaticAsset(
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method Not Allowed', { status: 405, headers: CORS_HEADERS });
+  }
   if (!env.ASSETS) {
     return new Response('Not Found', { status: 404 });
   }
@@ -791,11 +794,21 @@ async function handlePwaStaticAsset(
   } else if (url.pathname === '/manifest.webmanifest') {
     headers.set('Content-Type', 'application/manifest+json; charset=utf-8');
     headers.set('Cache-Control', 'public, max-age=3600');
-  } else if (url.pathname.startsWith('/.well-known/') && !contentType) {
+  } else if (url.pathname.endsWith('.png')) {
+    headers.set('Content-Type', 'image/png');
+  } else if (url.pathname.endsWith('.svg')) {
+    headers.set('Content-Type', 'image/svg+xml; charset=utf-8');
+  } else if (
+    url.pathname === '/.well-known/assetlinks.json' ||
+    url.pathname.endsWith('.json') ||
+    url.pathname.startsWith('/.well-known/')
+  ) {
     headers.set('Content-Type', 'application/json; charset=utf-8');
   }
 
-  return new Response(assetRes.body, {
+  const nullBody =
+    request.method === 'HEAD' || assetRes.status === 204 || assetRes.status === 304;
+  return new Response(nullBody ? null : assetRes.body, {
     status: assetRes.status,
     statusText: assetRes.statusText,
     headers,
@@ -822,6 +835,7 @@ export default {
       url.pathname === '/manifest.webmanifest' ||
       url.pathname === '/sw.js' ||
       url.pathname.startsWith('/icons/') ||
+      url.pathname.startsWith('/screenshots/') ||
       url.pathname.startsWith('/.well-known/')
     ) {
       return handlePwaStaticAsset(request, url, env);

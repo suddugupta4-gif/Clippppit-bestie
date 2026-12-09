@@ -1,0 +1,21 @@
+Fix the PWABuilder Service Worker detection ("did not find a Service Worker") and boost the Web App Manifest score from 20/46—WITHOUT breaking Cloudflare Workers AI `/api/transcribe`, single `<video>` playback, Delete Clip, aspect ratios, AE animations, or 1080p export:
+
+1. **Fix Service Worker Detection (`public/sw.js` + `src/worker.ts` + `index.html`):**
+   - Make sure `public/sw.js` exists in `public/` (copied cleanly into `dist/sw.js` on `npm run build`) with real `install`, `activate`, and `fetch` handlers (caching app shell offline cleanly while IMMEDIATELY skipping all `POST` requests, `/api/*`, `blob:` URLs, and cross-origin URLs so AI captions and video export are never affected).
+   - Register `/sw.js` immediately in `index.html` (`<script>if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {}); }</script>`) so PWABuilder's scanner detects it 100% reliably on initial page load.
+   - **CRITICAL CLOUDFLARE WORKER ROUTE FIX (`src/worker.ts`):** Ensure `src/worker.ts` serves `/sw.js`, `/manifest.webmanifest`, `/icons/*`, `/screenshots/*`, and `/.well-known/*` directly from `env.ASSETS` with their real MIME types (`application/javascript` for `/sw.js`, `application/manifest+json` for `/manifest.webmanifest`, `application/json` for `/.well-known/assetlinks.json`)—NEVER falling back to `index.html` for those paths!
+
+2. **Upgrade `public/manifest.webmanifest` (Fix Both Yellow Warnings & Boost Score):**
+   - Add these standard recommended fields to `public/manifest.webmanifest`:
+     - `"id": "/"`
+     - `"lang": "en"`
+     - `"dir": "ltr"`
+     - `"orientation": "portrait"`
+     - `"prefer_related_applications": false`
+     - `"display_override": ["standalone", "minimal-ui"]`
+     - `"launch_handler": { "client_mode": "focus-existing" }`
+     - `"shortcuts"`: `[{ "name": "New Reel Clip", "short_name": "New Clip", "url": "/", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }]`
+     - `"file_handlers"`: `[{ "action": "/", "accept": { "video/mp4": [".mp4"], "video/webm": [".webm"] } }]`
+   - Generate 2 clean real PNG preview screenshots in `public/screenshots/` (`mobile-preview.png` at `540x960` `"form_factor": "narrow"` and `desktop-preview.png` at `1280x720` `"form_factor": "wide"`) showing dark studio UI graphics, and add both to `"screenshots"` in `public/manifest.webmanifest`.
+
+Verify zero TypeScript errors and confirm `/sw.js` returns valid JavaScript and `/manifest.webmanifest` returns valid JSON after build.

@@ -193,7 +193,7 @@ test('Worker serves /manifest.webmanifest, /sw.js, /icons/*, and /.well-known/* 
           headers: { 'Content-Type': 'application/javascript' },
         });
       }
-      if (pathname === '/icons/icon-192.png') {
+      if (pathname === '/icons/icon-192.png' || pathname === '/screenshots/desktop-preview.png') {
         return new Response(new Uint8Array([137, 80, 78, 71]), {
           status: 200,
           headers: { 'Content-Type': 'image/png' },
@@ -234,6 +234,13 @@ test('Worker serves /manifest.webmanifest, /sw.js, /icons/*, and /.well-known/* 
   );
   assert.equal(iconRes.status, 200);
   assert.equal(iconRes.headers.get('content-type'), 'image/png');
+
+  const screenshotRes = await worker.fetch(
+    new Request('https://clipcraft.workers.dev/screenshots/desktop-preview.png'),
+    { ASSETS: mockAssets },
+  );
+  assert.equal(screenshotRes.status, 200);
+  assert.equal(screenshotRes.headers.get('content-type'), 'image/png');
 
   const wellKnownRes = await worker.fetch(
     new Request('https://clipcraft.workers.dev/.well-known/assetlinks.json'),
