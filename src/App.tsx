@@ -2804,7 +2804,7 @@ export default function App() {
           <nav
             aria-label="Mobile studio tools"
             data-testid="mobile-tab-dock"
-            className="grid shrink-0 grid-cols-4 border-t border-white/10 bg-zinc-950/95 px-1 py-1 backdrop-blur-xl lg:hidden"
+            className="safe-area-bottom safe-area-x grid shrink-0 grid-cols-4 border-t border-white/10 bg-zinc-950/95 px-1 py-1 backdrop-blur-xl lg:hidden"
           >
             {mobileDockTabs.map((tab) => {
               const active = mobileTab === tab.id;

@@ -13,6 +13,18 @@
     background-color: #09090B;
     color: #F4F4F5;
     font-family: var(--font-sans);
+    /* Prevent accidental mobile pull-to-refresh while dragging captions, crops, or timeline handles */
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Prevent accidental text selection on interactive buttons & studio toolbars */
+  button,
+  [role="button"],
+  header,
+  nav {
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   /* Custom refined scrollbars for studio panels */
@@ -33,6 +45,20 @@
   ::-webkit-scrollbar-thumb:hover {
     background: rgba(255, 255, 255, 0.26);
   }
+}
+
+/* Native mobile safe-area inset helpers for notched iOS & Android screens */
+.safe-area-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.safe-area-x {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 /* Custom studio range inputs */

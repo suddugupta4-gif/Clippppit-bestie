@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { Film, FolderOpen, Loader2, Play, Upload } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LandingDropzoneProps {
   onFileSelected: (file: File) => Promise<void> | void;
@@ -46,7 +47,7 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
   );
 
   return (
-    <main className="relative flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-12">
+    <main className="safe-area-bottom safe-area-x relative flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-12">
       {/* Subtle restrained ambient backdrop glow */}
       <div
         aria-hidden="true"
@@ -157,6 +158,11 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
                 <Play className="h-4 w-4 text-cyan-400" />
                 Load Demo Test Pattern
               </motion.button>
+
+              <PWAInstallButton
+                variant="dropzone"
+                testId="landing-install-app-btn"
+              />
             </div>
 
             {displayError && (

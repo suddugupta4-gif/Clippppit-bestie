@@ -176,3 +176,77 @@ test('POST /api/transcribe runs Whisper Turbo + Gemma 3 Hinglish proofreader and
   );
   assert.equal(res503.status, 503);
 });
+
+test('Worker serves /manifest.webmanifest, /sw.js, /icons/*, and /.well-known/* cleanly via env.ASSETS without HTML hijack', async () => {
+  const mockAssets = {
+    fetch: async (req: Request) => {
+      const { pathname } = new URL(req.url);
+      if (pathname === '/manifest.webmanifest') {
+        return new Response('{"name":"ClipCraft Studio"}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream' },
+        });
+      }
+      if (pathname === '/sw.js') {
+        return new Response('// sw', {
+          status: 200,
+          headers: { 'Content-Type': 'application/javascript' },
+        });
+      }
+      if (pathname === '/icons/icon-192.png') {
+        return new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      }
+      if (pathname === '/.well-known/assetlinks.json') {
+        return new Response('[{"relation":["delegate_permission/common.handle_all_urls"]}]', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      // Simulate Cloudflare SPA fallback returning index.html for unknown paths
+      return new Response('<!doctype html><html></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    },
+  };
+
+  const manifestRes = await worker.fetch(
+    new Request('https://clipcraft.workers.dev/manifest.webmanifest'),
+    { ASSETS: mockAssets },
+  );
+  assert.equal(manifestRes.status, 200);
+  assert.ok(manifestRes.headers.get('content-type')?.includes('application/manifest+json'));
+
+  const swRes = await worker.fetch(
+    new Request('https://clipcraft.workers.dev/sw.js'),
+    { ASSETS: mockAssets },
+  );
+  assert.equal(swRes.status, 200);
+  assert.ok(swRes.headers.get('content-type')?.includes('application/javascript'));
+  assert.ok(swRes.headers.get('cache-control')?.includes('no-cache'));
+
+  const iconRes = await worker.fetch(
+    new Request('https://clipcraft.workers.dev/icons/icon-192.png'),
+    { ASSETS: mockAssets },
+  );
+  assert.equal(iconRes.status, 200);
+  assert.equal(iconRes.headers.get('content-type'), 'image/png');
+
+  const wellKnownRes = await worker.fetch(
+    new Request('https://clipcraft.workers.dev/.well-known/assetlinks.json'),
+    { ASSETS: mockAssets },
+  );
+  assert.equal(wellKnownRes.status, 200);
+  assert.ok(wellKnownRes.headers.get('content-type')?.includes('application/json'));
+
+  // Missing asset in /.well-known/ should NOT fall back to index.html
+  const missingWellKnown = await worker.fetch(
+    new Request('https://clipcraft.workers.dev/.well-known/unknown.json'),
+    { ASSETS: mockAssets },
+  );
+  assert.equal(missingWellKnown.status, 404);
+});
+

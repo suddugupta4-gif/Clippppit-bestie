@@ -14,6 +14,7 @@ import {
   Undo2,
   Upload,
 } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 import type {
   CloudAiEngine,
   HardwareMode,
@@ -138,7 +139,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   const activeCutDuration = Math.max(0, trimEnd - trimStart);
 
   return (
-    <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#09090B]/95 px-2.5 backdrop-blur-xl sm:h-14 sm:gap-3 sm:px-4 lg:px-5">
+    <header className="safe-area-top safe-area-x sticky top-0 z-30 flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#09090B]/95 px-2.5 py-1.5 backdrop-blur-xl sm:min-h-14 sm:gap-3 sm:px-4 sm:py-2 lg:px-5">
       {/* Zone 1: Brand + Mobile Back-to-Cut + Engine Info */}
       <div className="flex min-w-0 items-center gap-2 sm:gap-3">
         {/* Mobile Back to Cut Button (< 1024px when inside Studio) */}
@@ -368,6 +369,12 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             </button>
           </>
         )}
+
+        <PWAInstallButton
+          variant="header"
+          compactLabelOnMobile={hasVideo}
+          testId="header-install-app-btn"
+        />
 
         {/* Keyboard Shortcuts Popover (Desktop) */}
         <div className="relative hidden md:block" ref={popoverRef}>

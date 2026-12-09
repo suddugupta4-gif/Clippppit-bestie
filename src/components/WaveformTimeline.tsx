@@ -401,7 +401,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
   return (
     <section
       aria-label="Waveform Timeline and Clip Cutter"
-      className="flex shrink-0 flex-col border-t border-white/10 bg-zinc-950/95"
+      className="safe-area-bottom safe-area-x flex shrink-0 flex-col border-t border-white/10 bg-zinc-950/95"
     >
       {/* Top NLE Transport & Millisecond Timecode Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-1.5 sm:px-4">

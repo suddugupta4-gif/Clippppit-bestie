@@ -1,0 +1,32 @@
+Upgrade my existing web app into a full-screen, installable Progressive Web App (PWA) ready for Android, iPhone, and PWABuilder.com APK packaging—WITHOUT breaking Cloudflare Workers AI `/api/transcribe`, single `<video>` playback, Delete Clip, aspect ratios, AE animations, or 1080p `mediabunny` export:
+
+1. **Web App Manifest (`public/manifest.webmanifest`) + App Icons:**
+   - Create `public/manifest.webmanifest` with:
+     - `name`: `"ClipCraft Studio — AI Reel Editor"`
+     - `short_name`: `"ClipCraft AI"`
+     - `description`: `"Free AI Hinglish & English Video Clipper with 1080p Export & AE Captions"`
+     - `start_url`: `"/"`
+     - `scope`: `"/"`
+     - `display`: `"standalone"`
+     - `background_color`: `"#09090B"`
+     - `theme_color`: `"#09090B"`
+     - `categories`: `["video", "photo", "entertainment"]`
+   - Generate crisp, real PNG icons at **`public/icons/icon-192.png`** (192×192) and **`public/icons/icon-512.png`** (512×512) (or a clean build-time/SVG-to-PNG app icon with a dark `#09090B` background and cyan-violet clapperboard/sparkle emblem) and declare both in `manifest.webmanifest` with `"purpose": "any"` and `"purpose": "maskable"` so PWABuilder validates 100% cleanly!
+
+2. **Safe Service Worker (`public/sw.js`) — NEVER Break `/api/transcribe` or Video Blobs:**
+   - Register `/sw.js` cleanly in `src/main.tsx` on page load.
+   - Inside `public/sw.js`:
+     - **CRITICAL:** Immediately `return` (do NOT call `event.respondWith`) for any non-`GET` request, any URL containing `/api/`, any `blob:`/`data:` URL, or any cross-origin request (like Hugging Face CDN).
+     - For same-origin `GET` navigation/app-shell requests, use a clean **Network-First** strategy with a lightweight offline fallback so app updates deploy instantly to all installed users while still passing PWABuilder's offline Service Worker requirement!
+
+3. **Native Mobile App Feel (`index.html` + CSS):**
+   - Update `index.html` with `<link rel="manifest" href="/manifest.webmanifest">`, `<meta name="theme-color" content="#09090B">`, `<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">`, `<meta name="apple-mobile-web-app-capable" content="yes">`, `<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">`, and `<link rel="apple-touch-icon" href="/icons/icon-192.png">`.
+   - Apply native-app CSS polish: `overscroll-behavior-y: none` (disables accidental pull-to-refresh while dragging captions/crops!), `select-none` on interactive buttons/toolbars, and safe-area padding (`env(safe-area-inset-top)` / `env(safe-area-inset-bottom)`) so notched Android & iPhone screens look 100% native.
+
+4. **Smart "Install App" Button (Android, PC & iPhone):**
+   - Listen for Chrome's `beforeinstallprompt` event and display a sleek, compact **"Install App"** (`Download` / `Smartphone` icon) button in the Upload screen & top header whenever the app is not already running in standalone mode.
+   - Clicking **"Install App"** on Android Chrome / Desktop Edge / Chrome triggers the native 1-tap OS install popup.
+   - On iOS Safari (where `beforeinstallprompt` does not exist), clicking **"Install App"** opens a clean 2-step popup explaining: *"Tap Share (↑) → Tap 'Add to Home Screen'"*.
+   - Automatically hide the Install button once the user opens the app from their home screen (`display-mode: standalone`).
+
+Verify zero TypeScript errors and ensure Cloudflare Workers serves `/manifest.webmanifest`, `/sw.js`, `/icons/*`, and `/.well-known/*` cleanly as static assets.

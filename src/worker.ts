@@ -761,6 +761,47 @@ async function handleOrtCdnProxy(request: Request, url: URL): Promise<Response> 
   });
 }
 
+async function handlePwaStaticAsset(
+  request: Request,
+  url: URL,
+  env: WorkerEnv,
+): Promise<Response> {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+  if (!env.ASSETS) {
+    return new Response('Not Found', { status: 404 });
+  }
+
+  const assetRes = await env.ASSETS.fetch(request);
+  const contentType = assetRes.headers.get('content-type') || '';
+
+  // Prevent Cloudflare SPA fallback from serving index.html for missing static PWA/TWA files
+  if (contentType.toLowerCase().includes('text/html')) {
+    return new Response('Not Found', { status: 404 });
+  }
+
+  const headers = new Headers(assetRes.headers);
+  headers.set('Access-Control-Allow-Origin', '*');
+
+  if (url.pathname === '/sw.js') {
+    headers.set('Content-Type', 'application/javascript; charset=utf-8');
+    headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    headers.set('Service-Worker-Allowed', '/');
+  } else if (url.pathname === '/manifest.webmanifest') {
+    headers.set('Content-Type', 'application/manifest+json; charset=utf-8');
+    headers.set('Cache-Control', 'public, max-age=3600');
+  } else if (url.pathname.startsWith('/.well-known/') && !contentType) {
+    headers.set('Content-Type', 'application/json; charset=utf-8');
+  }
+
+  return new Response(assetRes.body, {
+    status: assetRes.status,
+    statusText: assetRes.statusText,
+    headers,
+  });
+}
+
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
@@ -775,6 +816,15 @@ export default {
 
     if (url.pathname.startsWith('/ort-cdn/')) {
       return handleOrtCdnProxy(request, url);
+    }
+
+    if (
+      url.pathname === '/manifest.webmanifest' ||
+      url.pathname === '/sw.js' ||
+      url.pathname.startsWith('/icons/') ||
+      url.pathname.startsWith('/.well-known/')
+    ) {
+      return handlePwaStaticAsset(request, url, env);
     }
 
     if (env.ASSETS) {
