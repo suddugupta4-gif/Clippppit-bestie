@@ -815,9 +815,37 @@ async function handlePwaStaticAsset(
   });
 }
 
+const ASSET_LINKS_JSON = JSON.stringify(
+  [
+    {
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: 'dev.workers.sujaljod333.clippppit_bestie.twa',
+        sha256_cert_fingerprints: [
+          'CB:8D:D3:EB:AB:B4:27:D1:CD:DF:6D:75:30:F6:1B:99:48:90:A5:EC:FE:4D:A5:D4:10:68:68:EF:6A:2D:51:B4',
+        ],
+      },
+    },
+  ],
+  null,
+  2,
+);
+
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
+
+    if (url.pathname === '/.well-known/assetlinks.json') {
+      return new Response(request.method === 'HEAD' ? null : ASSET_LINKS_JSON, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=300',
+          'Access-Control-Allow-Origin': '*',
+        },
+      });
+    }
 
     if (url.pathname === '/api/transcribe') {
       return handleTranscribe(request, env);

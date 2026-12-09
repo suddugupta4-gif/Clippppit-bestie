@@ -244,10 +244,28 @@ test('Worker serves /manifest.webmanifest, /sw.js, /icons/*, and /.well-known/* 
 
   const wellKnownRes = await worker.fetch(
     new Request('https://clipcraft.workers.dev/.well-known/assetlinks.json'),
-    { ASSETS: mockAssets },
+    {},
   );
   assert.equal(wellKnownRes.status, 200);
-  assert.ok(wellKnownRes.headers.get('content-type')?.includes('application/json'));
+  assert.equal(wellKnownRes.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(wellKnownRes.headers.get('cache-control'), 'public, max-age=300');
+  assert.equal(wellKnownRes.headers.get('access-control-allow-origin'), '*');
+  const assetLinks = (await wellKnownRes.json()) as Array<{
+    relation: string[];
+    target: { namespace: string; package_name: string; sha256_cert_fingerprints: string[] };
+  }>;
+  assert.deepEqual(assetLinks, [
+    {
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: 'dev.workers.sujaljod333.clippppit_bestie.twa',
+        sha256_cert_fingerprints: [
+          'CB:8D:D3:EB:AB:B4:27:D1:CD:DF:6D:75:30:F6:1B:99:48:90:A5:EC:FE:4D:A5:D4:10:68:68:EF:6A:2D:51:B4',
+        ],
+      },
+    },
+  ]);
 
   // Missing asset in /.well-known/ should NOT fall back to index.html
   const missingWellKnown = await worker.fetch(
