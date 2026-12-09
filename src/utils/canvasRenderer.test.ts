@@ -4,11 +4,22 @@ import {
   computeAutoFitFontScale,
   computePhraseFadeAlpha,
   computeSafeCaptionFontScale,
+  computeUiScale,
   easeOutBack,
   easeOutExpo,
   hexToRgba,
   lightenHexColor,
 } from './canvasRenderer';
+
+test('computeUiScale uses short edge so 16:9 captions match 9:16, 4:5, 1:1, and 3:4 proportions', () => {
+  assert.equal(computeUiScale(540, 960), 1);
+  assert.equal(computeUiScale(540, 675), 1);
+  assert.equal(computeUiScale(540, 540), 1);
+  assert.equal(computeUiScale(540, 720), 1);
+  assert.equal(computeUiScale(960, 540), 1);
+  assert.equal(computeUiScale(1080, 1920), 2);
+  assert.equal(computeUiScale(1920, 1080), 2);
+});
 
 test('easeOutBack starts at 0, overshoots past 1.0 mid-curve, and settles cleanly at 1.0', () => {
   assert.equal(easeOutBack(0), 0);

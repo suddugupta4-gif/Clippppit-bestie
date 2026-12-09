@@ -1,5 +1,16 @@
 export type StudioStage = 'landing' | 'cut' | 'editor';
 
+export type OutputAspectRatio = '9:16' | '4:5' | '1:1' | '3:4' | '16:9';
+
+export type CropBoxRatioMode =
+  | 'auto'
+  | 'free'
+  | '1:1'
+  | '4:5'
+  | '4:3'
+  | '16:9'
+  | '9:16';
+
 export type LayoutPreset =
   | 'split_50_50'
   | 'split_38_62'
@@ -155,6 +166,9 @@ export interface TranscriptionProgress {
 }
 
 export interface StudioSnapshot {
+  outputRatio: OutputAspectRatio;
+  facecamCropMode: CropBoxRatioMode;
+  gameplayCropMode: CropBoxRatioMode;
   facecamBox: CropBox;
   gameplayBox: CropBox;
   layoutPreset: LayoutPreset;

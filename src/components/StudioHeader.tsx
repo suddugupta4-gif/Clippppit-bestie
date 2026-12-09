@@ -14,12 +14,18 @@ import {
   Undo2,
   Upload,
 } from 'lucide-react';
-import type { CloudAiEngine, HardwareMode, StudioStage } from '../types/studio';
+import type {
+  CloudAiEngine,
+  HardwareMode,
+  OutputAspectRatio,
+  StudioStage,
+} from '../types/studio';
 
 interface StudioHeaderProps {
   stage: StudioStage;
   hasVideo: boolean;
   videoName?: string;
+  outputRatio: OutputAspectRatio;
   trimStart: number;
   trimEnd: number;
   cloudEngine: CloudAiEngine;
@@ -59,6 +65,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   stage,
   hasVideo,
   videoName,
+  outputRatio,
   trimStart,
   trimEnd,
   cloudEngine,
@@ -255,7 +262,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             }`}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>2 · Reel Studio</span>
+            <span>2 · {outputRatio} Studio</span>
           </button>
         </nav>
       ) : null}
@@ -449,7 +456,9 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
         >
           <Download className="h-3.5 w-3.5 stroke-[2.25]" />
           <span className="sm:hidden">Export</span>
-          <span className="hidden sm:inline">Export Reel</span>
+          <span className="hidden sm:inline">
+            Export {outputRatio === '9:16' ? 'Reel' : `${outputRatio} Video`}
+          </span>
         </motion.button>
       </div>
     </header>

@@ -9,7 +9,8 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
-import type { ExportQuality } from '../types/studio';
+import type { ExportQuality, OutputAspectRatio } from '../types/studio';
+import { getAspectRatioSpec } from '../utils/aspectRatios';
 
 export interface ExportReadyResult {
   blob: Blob;
@@ -20,6 +21,7 @@ export interface ExportReadyResult {
 interface ExportModalProps {
   open: boolean;
   onClose: () => void;
+  outputRatio: OutputAspectRatio;
   isMobileLowRam: boolean;
   clipDurationSec: number;
   hasCleanedAudio: boolean;
@@ -46,6 +48,7 @@ interface ExportModalProps {
 export const ExportModal: React.FC<ExportModalProps> = ({
   open,
   onClose,
+  outputRatio,
   isMobileLowRam,
   clipDurationSec,
   hasCleanedAudio,
@@ -66,6 +69,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   );
   const [useCleanedVocalAudio, setUseCleanedVocalAudio] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  const ratioSpec = getAspectRatioSpec(outputRatio);
+  const exportNoun = outputRatio === '9:16' ? 'Reel' : 'Video';
 
   const handleCopy = async () => {
     await onCopyTranscript();
@@ -91,7 +97,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-label="Export 1080p Vertical Reel"
+          aria-label={`Export ${outputRatio} ${exportNoun}`}
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -106,12 +112,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <Film className="h-4 w-4" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-zinc-100">
-                    Export Vertical 9:16 Reel
+                  <h2
+                    data-testid="export-modal-title"
+                    className="text-sm font-semibold text-zinc-100"
+                  >
+                    Export {outputRatio} {exportNoun}
                   </h2>
                   <p className="font-mono text-[11px] tabular-nums text-zinc-400">
-                    Clip {clipDurationSec.toFixed(2)}s · 100% Local Canvas
-                    Render
+                    Clip {clipDurationSec.toFixed(2)}s · {ratioSpec.shortLabel}
                   </p>
                 </div>
               </div>
@@ -200,7 +208,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     <Check className="h-5 w-5" />
                   </div>
                   <p className="text-xs font-semibold text-zinc-100">
-                    Vertical 9:16 Reel Rendered &amp; Ready
+                    {outputRatio} {exportNoun} Rendered &amp; Ready
                   </p>
                   <p className="text-[11px] leading-relaxed text-zinc-400">
                     Your download started automatically. Click below anytime to
@@ -221,7 +229,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     className="flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-violet-500 text-xs font-semibold text-zinc-950 transition-opacity hover:opacity-95"
                   >
                     <Download className="h-4 w-4" />
-                    Download Reel
+                    Download {outputRatio === '9:16' ? 'Reel' : `${outputRatio} Video`}
                   </motion.button>
 
                   <button
@@ -287,7 +295,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1 text-xs font-semibold">
-                        <span>1080×1920 Full HD</span>
+                        <span>
+                          {ratioSpec.exportHD.w}×{ratioSpec.exportHD.h} Full HD
+                        </span>
                         {!isMobileLowRam && (
                           <span className="rounded bg-cyan-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase text-cyan-300">
                             PC
@@ -311,7 +321,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1 text-xs font-semibold">
-                        <span>720×1280 Fast</span>
+                        <span>
+                          {ratioSpec.exportMobile.w}×{ratioSpec.exportMobile.h}{' '}
+                          Fast
+                        </span>
                         {isMobileLowRam && (
                           <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase text-emerald-300">
                             Mobile
@@ -361,7 +374,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-violet-500 text-xs font-semibold text-zinc-950 transition-opacity hover:opacity-95"
                 >
                   <Download className="h-4 w-4" />
-                  Render {quality === '1080p' ? '1080p' : '720p'} Reel
+                  Render {quality === '1080p' ? '1080p' : '720p'} {outputRatio}{' '}
+                  {exportNoun}
                 </motion.button>
 
                 {/* 1-Click Secondary Actions: Download .SRT + Copy Transcript */}

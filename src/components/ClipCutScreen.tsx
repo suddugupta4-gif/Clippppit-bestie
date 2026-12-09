@@ -1,7 +1,8 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import { ArrowRight, Film, Play, RefreshCw, Scissors, Trash2 } from 'lucide-react';
-import type { WordToken } from '../types/studio';
+import type { OutputAspectRatio, WordToken } from '../types/studio';
+import { AspectRatioSelector } from './AspectRatioSelector';
 import { WaveformTimeline } from './WaveformTimeline';
 
 interface ClipCutScreenProps {
@@ -18,6 +19,8 @@ interface ClipCutScreenProps {
   currentTime: number;
   trimStart: number;
   trimEnd: number;
+  outputRatio: OutputAspectRatio;
+  onOutputRatioChange: (ratio: OutputAspectRatio) => void;
   isPlaying: boolean;
   loopCut: boolean;
   playbackRate: number;
@@ -65,6 +68,8 @@ export const ClipCutScreen: React.FC<ClipCutScreenProps> = ({
   currentTime,
   trimStart,
   trimEnd,
+  outputRatio,
+  onOutputRatioChange,
   isPlaying,
   loopCut,
   playbackRate,
@@ -90,36 +95,50 @@ export const ClipCutScreen: React.FC<ClipCutScreenProps> = ({
       data-testid="clip-cut-screen"
     >
       {/* Stage 1 Sub-header */}
-      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-zinc-900/40 px-3 py-2 sm:px-5 sm:py-2.5">
+      <div className="relative z-20 flex flex-col gap-2 border-b border-white/10 bg-zinc-900/40 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-2.5">
         <div className="flex items-center gap-2.5 text-xs">
           <div className="flex items-center gap-1.5 font-semibold text-zinc-100 whitespace-nowrap">
             <Scissors className="h-3.5 w-3.5 text-cyan-400" />
             <span>Step 1 · Cut Your Clip</span>
           </div>
-          <span className="hidden text-zinc-600 md:inline" aria-hidden="true">·</span>
-          <span className="hidden text-zinc-400 md:inline">
-            Drag the Cyan/Violet handles or slide the highlighted window bar to select your exact moment
+          <span className="hidden text-zinc-600 xl:inline" aria-hidden="true">·</span>
+          <span className="hidden text-zinc-400 xl:inline">
+            Select output ratio, drag Cyan/Violet handles to trim, then enter Studio
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5 sm:gap-3">
-          <span
-            ref={timecodeRef}
-            className="font-mono text-xs tabular-nums text-zinc-400 whitespace-nowrap"
-          >
-            {selectedDuration.toFixed(2)}s selected
-          </span>
+        <div className="flex flex-col items-stretch gap-2 sm:items-end">
+          <div className="flex items-center justify-between gap-2 sm:justify-end">
+            <span className="text-[11px] font-medium text-zinc-400 whitespace-nowrap sm:hidden">
+              Target Ratio
+            </span>
+            <AspectRatioSelector
+              value={outputRatio}
+              onChange={onOutputRatioChange}
+              compact
+              testIdPrefix="cut-ratio"
+            />
+          </div>
 
-          <motion.button
-            whileTap={{ scale: 0.97 }}
-            type="button"
-            onClick={onProceedToEditor}
-            data-testid="continue-to-studio-btn"
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-violet-500 px-3.5 text-xs font-semibold text-zinc-950 shadow-sm transition-opacity hover:opacity-95 sm:min-h-[34px] sm:px-4 whitespace-nowrap"
-          >
-            Continue to 9:16 Studio
-            <ArrowRight className="h-3.5 w-3.5 stroke-[2.25]" />
-          </motion.button>
+          <div className="flex items-center justify-between gap-2.5 sm:justify-end sm:gap-3">
+            <span
+              ref={timecodeRef}
+              className="font-mono text-xs tabular-nums text-zinc-400 whitespace-nowrap"
+            >
+              {selectedDuration.toFixed(2)}s selected
+            </span>
+
+            <motion.button
+              whileTap={{ scale: 0.97 }}
+              type="button"
+              onClick={onProceedToEditor}
+              data-testid="continue-to-studio-btn"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-violet-500 px-3.5 text-xs font-semibold text-zinc-950 shadow-sm transition-opacity hover:opacity-95 sm:min-h-[32px] sm:px-4 whitespace-nowrap"
+            >
+              Continue to {outputRatio} Studio
+              <ArrowRight className="h-3.5 w-3.5 stroke-[2.25]" />
+            </motion.button>
+          </div>
         </div>
       </div>
 

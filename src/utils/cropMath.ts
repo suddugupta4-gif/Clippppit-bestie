@@ -1,4 +1,11 @@
-import type { CropBox, LayoutPreset, ResizeHandle } from '../types/studio';
+import type {
+  CropBox,
+  CropBoxRatioMode,
+  LayoutPreset,
+  OutputAspectRatio,
+  ResizeHandle,
+} from '../types/studio';
+import { getAspectRatioSpec } from './aspectRatios';
 
 export interface RectPx {
   x: number;
@@ -11,52 +18,99 @@ export interface RectPx {
 export interface LayoutTargetRects {
   facecam: RectPx | null;
   gameplay: RectPx;
+  seamX: number | null;
   seamY: number | null;
   isPip: boolean;
 }
 
 /**
- * Returns the exact destination pixel rectangles on the 9:16 output canvas
- * (e.g. 1080x1920 or 720x1280) for each of the 4 pro vertical layout presets.
+ * Returns the exact destination pixel rectangles on any output canvas
+ * (9:16, 4:5, 1:1, 3:4, or 16:9) for each of the 4 pro layout presets.
+ * - Vertical & Square (outWidth <= outHeight): splits stack Facecam Top + Clip Bottom; PiP sits top-center.
+ * - Landscape 16:9 (outWidth > outHeight): splits sit side-by-side (Facecam Left + Clip Right); PiP sits top-right.
  */
 export function getLayoutTargetRects(
   preset: LayoutPreset,
   outWidth: number,
   outHeight: number,
 ): LayoutTargetRects {
+  const isLandscape = outWidth > outHeight;
+
   switch (preset) {
     case 'split_50_50': {
+      if (isLandscape) {
+        const leftW = Math.round(outWidth * 0.5);
+        return {
+          facecam: { x: 0, y: 0, w: leftW, h: outHeight },
+          gameplay: { x: leftW, y: 0, w: outWidth - leftW, h: outHeight },
+          seamX: leftW,
+          seamY: null,
+          isPip: false,
+        };
+      }
       const topH = Math.round(outHeight * 0.5);
       return {
         facecam: { x: 0, y: 0, w: outWidth, h: topH },
         gameplay: { x: 0, y: topH, w: outWidth, h: outHeight - topH },
+        seamX: null,
         seamY: topH,
         isPip: false,
       };
     }
     case 'split_38_62': {
+      if (isLandscape) {
+        const leftW = Math.round(outWidth * 0.38);
+        return {
+          facecam: { x: 0, y: 0, w: leftW, h: outHeight },
+          gameplay: { x: leftW, y: 0, w: outWidth - leftW, h: outHeight },
+          seamX: leftW,
+          seamY: null,
+          isPip: false,
+        };
+      }
       const topH = Math.round(outHeight * 0.38);
       return {
         facecam: { x: 0, y: 0, w: outWidth, h: topH },
         gameplay: { x: 0, y: topH, w: outWidth, h: outHeight - topH },
+        seamX: null,
         seamY: topH,
         isPip: false,
       };
     }
     case 'floating_pip': {
-      const pipW = Math.round(outWidth * 0.56);
+      if (isLandscape) {
+        const pipW = Math.round(outWidth * 0.27);
+        const pipH = Math.round(pipW * (9 / 16));
+        const margin = Math.round(Math.min(outWidth, outHeight) * 0.045);
+        return {
+          facecam: {
+            x: outWidth - pipW - margin,
+            y: margin,
+            w: pipW,
+            h: pipH,
+            radius: Math.round(Math.min(outWidth, outHeight) * 0.028),
+          },
+          gameplay: { x: 0, y: 0, w: outWidth, h: outHeight },
+          seamX: null,
+          seamY: null,
+          isPip: true,
+        };
+      }
+      const isSquareOrCompact = outWidth / Math.max(1, outHeight) >= 0.78;
+      const pipW = Math.round(outWidth * (isSquareOrCompact ? 0.4 : 0.56));
       const pipH = Math.round(pipW * (9 / 16));
       const pipX = Math.round((outWidth - pipW) / 2);
-      const pipY = Math.round(outHeight * 0.055);
+      const pipY = Math.round(outHeight * (isSquareOrCompact ? 0.045 : 0.055));
       return {
         facecam: {
           x: pipX,
           y: pipY,
           w: pipW,
           h: pipH,
-          radius: Math.round(outWidth * 0.032),
+          radius: Math.round(Math.min(outWidth, outHeight) * 0.032),
         },
         gameplay: { x: 0, y: 0, w: outWidth, h: outHeight },
+        seamX: null,
         seamY: null,
         isPip: true,
       };
@@ -66,6 +120,7 @@ export function getLayoutTargetRects(
       return {
         facecam: null,
         gameplay: { x: 0, y: 0, w: outWidth, h: outHeight },
+        seamX: null,
         seamY: null,
         isPip: false,
       };
@@ -74,16 +129,50 @@ export function getLayoutTargetRects(
 
 /**
  * Computes the desired width/height pixel aspect ratio for a crop box
- * so its source pixels map cleanly to its destination region on 9:16 with zero stretch.
+ * so its source pixels map cleanly to its destination region on the active output ratio with zero stretch.
  */
 export function getTargetBoxAspectRatio(
   preset: LayoutPreset,
   role: 'facecam' | 'gameplay',
+  outputRatio: OutputAspectRatio = '9:16',
 ): number {
-  const rects = getLayoutTargetRects(preset, 1080, 1920);
+  const spec = getAspectRatioSpec(outputRatio);
+  const rects = getLayoutTargetRects(preset, spec.exportHD.w, spec.exportHD.h);
   const target = role === 'facecam' ? rects.facecam : rects.gameplay;
   if (!target || target.h === 0) return 16 / 9;
   return target.w / target.h;
+}
+
+/**
+ * Resolves the effective pixel aspect ratio for a crop box given its individual CropBoxRatioMode.
+ * Returns `null` when mode is `'free'` (unlocked freeform rectangle).
+ */
+export function resolveCropBoxTargetAspect(params: {
+  mode: CropBoxRatioMode;
+  preset: LayoutPreset;
+  role: 'facecam' | 'gameplay';
+  outputRatio: OutputAspectRatio;
+  aspectLock: boolean;
+}): number | null {
+  const { mode, preset, role, outputRatio, aspectLock } = params;
+  switch (mode) {
+    case 'free':
+      return null;
+    case '1:1':
+      return 1;
+    case '4:5':
+      return 4 / 5;
+    case '4:3':
+      return 4 / 3;
+    case '16:9':
+      return 16 / 9;
+    case '9:16':
+      return 9 / 16;
+    case 'auto':
+    default:
+      if (!aspectLock) return null;
+      return getTargetBoxAspectRatio(preset, role, outputRatio);
+  }
 }
 
 /**
@@ -135,21 +224,25 @@ export function getDefaultCropBoxes(
   preset: LayoutPreset,
   videoWidth = 1920,
   videoHeight = 1080,
+  outputRatio: OutputAspectRatio = '9:16',
 ): { facecam: CropBox; gameplay: CropBox } {
-  // Typical streamer layout: facecam in bottom-left or top-left, gameplay centered
+  // Typical streamer layout: facecam in top-left, gameplay centered/right
   const rawFacecam: CropBox = { x: 0.03, y: 0.06, w: 0.28, h: 0.42 };
-  const rawGameplay: CropBox = { x: 0.22, y: 0.05, w: 0.56, h: 0.9 };
+  const rawGameplay: CropBox =
+    outputRatio === '16:9' && preset === 'full_clip'
+      ? { x: 0, y: 0, w: 1, h: 1 }
+      : { x: 0.22, y: 0.05, w: 0.56, h: 0.9 };
 
   return {
     facecam: lockBoxToTargetAspect(
       rawFacecam,
-      getTargetBoxAspectRatio(preset, 'facecam'),
+      getTargetBoxAspectRatio(preset, 'facecam', outputRatio),
       videoWidth,
       videoHeight,
     ),
     gameplay: lockBoxToTargetAspect(
       rawGameplay,
-      getTargetBoxAspectRatio(preset, 'gameplay'),
+      getTargetBoxAspectRatio(preset, 'gameplay', outputRatio),
       videoWidth,
       videoHeight,
     ),

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Eye,
   Heart,
@@ -9,7 +9,10 @@ import {
   Repeat,
   Share2,
 } from 'lucide-react';
+import type { OutputAspectRatio } from '../types/studio';
+import { getAspectRatioSpec } from '../utils/aspectRatios';
 import { formatTimecode } from '../utils/hinglishEngine';
+import { AspectRatioSelector } from './AspectRatioSelector';
 
 interface ReelPhonePreviewProps {
   previewCanvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -17,6 +20,8 @@ interface ReelPhonePreviewProps {
   timecodeRef: React.RefObject<HTMLSpanElement | null>;
   /** Direct DOM ref for the cut scrubber fill bar updated at 60fps */
   scrubberFillRef?: React.RefObject<HTMLDivElement | null>;
+  outputRatio: OutputAspectRatio;
+  onOutputRatioChange: (ratio: OutputAspectRatio) => void;
   showSafeZone: boolean;
   onToggleSafeZone: () => void;
   isPlaying: boolean;
@@ -36,6 +41,8 @@ export const ReelPhonePreview: React.FC<ReelPhonePreviewProps> = ({
   previewCanvasRef,
   timecodeRef,
   scrubberFillRef,
+  outputRatio,
+  onOutputRatioChange,
   showSafeZone,
   onToggleSafeZone,
   isPlaying,
@@ -50,6 +57,7 @@ export const ReelPhonePreview: React.FC<ReelPhonePreviewProps> = ({
   captionPositionY,
   onCaptionPositionYChange,
 }) => {
+  const stageAreaRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const scrubberRef = useRef<HTMLDivElement>(null);
   const captionDragRef = useRef<{
@@ -63,9 +71,59 @@ export const ReelPhonePreview: React.FC<ReelPhonePreviewProps> = ({
 
   const [isDraggingCaption, setIsDraggingCaption] = useState(false);
   const [snappedCenter, setSnappedCenter] = useState(false);
+  const [frameBoxSize, setFrameBoxSize] = useState<{ w: number; h: number } | null>(
+    null,
+  );
 
+  const ratioSpec = getAspectRatioSpec(outputRatio);
+  const isPhoneBezel = outputRatio === '9:16';
   const clipDuration = Math.max(0.1, trimEnd - trimStart);
-  const scrubPct = Math.max(0, Math.min(100, (clipElapsedSec / clipDuration) * 100));
+  const scrubPct = Math.max(
+    0,
+    Math.min(100, (clipElapsedSec / clipDuration) * 100),
+  );
+
+  // Measure available center preview stage and fit any aspect ratio (9:16 -> 16:9) without clipping or distortion
+  useEffect(() => {
+    const area = stageAreaRef.current;
+    if (!area) return;
+
+    const computeFit = () => {
+      const rect = area.getBoundingClientRect();
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
+      const isDesktop = vw >= 1024;
+
+      const maxAvailW = isDesktop
+        ? Math.max(180, rect.width - 12)
+        : Math.max(180, Math.min(rect.width - 8, vw * 0.92));
+      const maxAvailH = isDesktop
+        ? Math.max(180, Math.min(rect.height - 8, vh - 210))
+        : Math.max(180, Math.min(rect.height > 40 ? rect.height - 4 : vh * 0.42, vh * 0.42));
+
+      const targetAspect = ratioSpec.w / ratioSpec.h;
+      let fitW = maxAvailW;
+      let fitH = fitW / targetAspect;
+      if (fitH > maxAvailH) {
+        fitH = maxAvailH;
+        fitW = fitH * targetAspect;
+      }
+
+      setFrameBoxSize({
+        w: Math.max(140, Math.floor(fitW)),
+        h: Math.max(140, Math.floor(fitH)),
+      });
+    };
+
+    computeFit();
+    const ro = new ResizeObserver(computeFit);
+    ro.observe(area);
+    window.addEventListener('resize', computeFit);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', computeFit);
+    };
+  }, [ratioSpec.w, ratioSpec.h]);
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const vp = viewportRef.current;
@@ -101,7 +159,6 @@ export const ReelPhonePreview: React.FC<ReelPhonePreviewProps> = ({
     const deltaPct = (deltaPx / drag.rectHeight) * 100;
     let nextY = Math.max(14, Math.min(84, drag.startPosY + deltaPct));
 
-    // Magnetic center snap at 50% height (within ±2.5%)
     if (Math.abs(nextY - 50) <= 2.5) {
       nextY = 50;
       setSnappedCenter(true);
@@ -177,55 +234,92 @@ export const ReelPhonePreview: React.FC<ReelPhonePreviewProps> = ({
 
   return (
     <section
-      aria-label="9:16 Vertical Reel Preview"
+      aria-label={`${outputRatio} Live Preview`}
       className="flex shrink-0 flex-col items-center justify-center border-b border-white/10 bg-[#09090B] px-3 py-2 lg:h-full lg:min-h-0 lg:flex-1 lg:border-b-0 lg:border-r lg:px-4"
     >
-      {/* Top Preview Controls */}
-      <div className="mb-1.5 flex w-full max-w-[380px] shrink-0 items-center justify-between gap-2 lg:max-w-full">
-        <div className="flex items-center gap-2 text-xs">
-          <span className="font-semibold text-zinc-200">9:16 Live Preview</span>
-          <span className="hidden text-zinc-600 sm:inline" aria-hidden="true">·</span>
-          <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline">
-            {formatTimecode(trimStart).slice(0, 7)} → {formatTimecode(trimEnd).slice(0, 7)}
-          </span>
+      {/* Top Preview Controls + Compact Multi-Ratio Switcher */}
+      <div className="mb-1.5 flex w-full max-w-[440px] shrink-0 flex-col gap-1.5 lg:max-w-full">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs">
+            <span
+              data-testid="preview-ratio-heading"
+              className="font-semibold text-zinc-200 whitespace-nowrap"
+            >
+              {outputRatio} Live Preview
+            </span>
+            <span className="hidden text-zinc-600 sm:inline" aria-hidden="true">·</span>
+            <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline whitespace-nowrap">
+              {formatTimecode(trimStart).slice(0, 7)} →{' '}
+              {formatTimecode(trimEnd).slice(0, 7)}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleSafeZone}
+            aria-pressed={showSafeZone}
+            data-testid="safe-zone-toggle-btn"
+            className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors sm:min-h-[26px] whitespace-nowrap ${
+              showSafeZone
+                ? 'border-violet-500/50 bg-violet-500/15 text-violet-200'
+                : 'border-white/10 bg-zinc-900/80 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+            }`}
+          >
+            <Eye className="h-3 w-3" />
+            Safe-Zone
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleSafeZone}
-          aria-pressed={showSafeZone}
-          className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors sm:min-h-[26px] whitespace-nowrap ${
-            showSafeZone
-              ? 'border-violet-500/50 bg-violet-500/15 text-violet-200'
-              : 'border-white/10 bg-zinc-900/80 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
-          }`}
-        >
-          <Eye className="h-3 w-3" />
-          Safe-Zone
-        </button>
+        <div className="flex items-center justify-center lg:justify-start">
+          <AspectRatioSelector
+            value={outputRatio}
+            onChange={onOutputRatioChange}
+            compact
+            testIdPrefix="preview-ratio"
+          />
+        </div>
       </div>
 
-      {/* Exact 9:16 Smartphone Bezel Frame (Mobile: 42dvh max 380px | Desktop: fits cleanly inside center column up to 640px) */}
-      <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden py-0.5">
+      {/* Responsive Morphing Preview Frame (Phone Bezel for 9:16 -> Studio Monitor Frame for 4:5, 1:1, 3:4, 16:9) */}
+      <div
+        ref={stageAreaRef}
+        className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden py-0.5"
+      >
         <div
-          className="relative mx-auto inline-flex h-[42dvh] max-h-[380px] w-auto items-center justify-center rounded-[24px] border-[4px] border-zinc-800 bg-zinc-950 p-1 shadow-[0_24px_64px_rgba(0,0,0,0.75)] ring-1 ring-white/10 lg:h-full lg:max-h-[640px] lg:rounded-[28px] lg:border-[5px]"
+          style={{
+            aspectRatio: `${ratioSpec.w} / ${ratioSpec.h}`,
+            ...(frameBoxSize
+              ? { width: `${frameBoxSize.w}px`, height: `${frameBoxSize.h}px` }
+              : {}),
+          }}
+          className={`relative mx-auto inline-flex max-h-[42dvh] max-w-[92vw] items-center justify-center bg-zinc-950 transition-[border-radius] duration-200 lg:max-h-[calc(100dvh-210px)] lg:max-w-full ${
+            isPhoneBezel
+              ? 'rounded-[24px] border-[4px] border-zinc-800 p-1 shadow-[0_24px_64px_rgba(0,0,0,0.75)] ring-1 ring-white/10 lg:rounded-[28px] lg:border-[5px]'
+              : 'rounded-xl border-2 border-zinc-800 p-1 shadow-[0_20px_54px_rgba(0,0,0,0.72)] ring-1 ring-white/10'
+          }`}
           data-testid="phone-preview-frame"
+          data-output-ratio={outputRatio}
         >
-          {/* Minimal top earpiece speaker pill */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute top-2 left-1/2 z-30 h-1.5 w-12 -translate-x-1/2 rounded-full bg-zinc-900/90 ring-1 ring-white/10 lg:top-2.5 lg:w-14"
-          />
+          {/* Minimal top earpiece speaker pill strictly for 9:16 phone bezel */}
+          {isPhoneBezel && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-2 left-1/2 z-30 h-1.5 w-12 -translate-x-1/2 rounded-full bg-zinc-900/90 ring-1 ring-white/10 lg:top-2.5 lg:w-14"
+            />
+          )}
 
-          {/* Interactive exact 9:16 Canvas viewport (tap to Play/Pause · drag vertically to reposition captions) */}
+          {/* Interactive Canvas viewport (tap to Play/Pause · drag vertically to reposition captions) */}
           <div
             ref={viewportRef}
-            className="relative aspect-[9/16] h-full w-auto overflow-hidden rounded-[18px] bg-black lg:rounded-[21px]"
+            style={{ aspectRatio: `${ratioSpec.w} / ${ratioSpec.h}` }}
+            className={`relative h-full w-full overflow-hidden bg-black ${
+              isPhoneBezel ? 'rounded-[18px] lg:rounded-[21px]' : 'rounded-[8px]'
+            }`}
           >
             <canvas
               ref={previewCanvasRef}
-              width={540}
-              height={960}
+              width={ratioSpec.preview.w}
+              height={ratioSpec.preview.h}
               data-testid="reel-preview-canvas"
               onPointerDown={handleCanvasPointerDown}
               onPointerMove={handleCanvasPointerMove}
@@ -238,7 +332,7 @@ export const ReelPhonePreview: React.FC<ReelPhonePreviewProps> = ({
               }`}
             />
 
-            {/* Horizontal 50% Center-Snap Guide Line while dragging captions directly on phone preview */}
+            {/* Horizontal 50% Center-Snap Guide Line while dragging captions directly on preview */}
             {isDraggingCaption && (
               <div
                 aria-hidden="true"
@@ -258,35 +352,73 @@ export const ReelPhonePreview: React.FC<ReelPhonePreviewProps> = ({
               </div>
             )}
 
-            {/* Platform Safe-Zone Wireframe Overlay (Preview-only, never baked into export) */}
+            {/* Adaptive Platform Safe-Zone Overlay (Preview-only, never baked into export) */}
             {showSafeZone && (
               <div
                 data-testid="safe-zone-overlay"
+                data-safe-ratio={outputRatio}
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 z-20"
               >
-                <div className="absolute inset-x-0 top-0 flex h-[11%] items-end justify-between border-b border-dashed border-amber-400/50 bg-amber-500/8 px-3 pb-1.5">
-                  <span className="font-mono text-[9px] uppercase tracking-wider text-amber-300/90">
-                    Reels · Shorts · TikTok Top UI
-                  </span>
-                </div>
+                {outputRatio === '9:16' && (
+                  <>
+                    <div className="absolute inset-x-0 top-0 flex h-[11%] items-end justify-between border-b border-dashed border-amber-400/50 bg-amber-500/8 px-3 pb-1.5">
+                      <span className="font-mono text-[9px] uppercase tracking-wider text-amber-300/90">
+                        Reels · Shorts · TikTok Top UI
+                      </span>
+                    </div>
 
-                <div className="absolute bottom-[20%] right-1.5 flex w-[17%] flex-col items-center justify-end gap-3 rounded-lg border border-dashed border-rose-400/55 bg-rose-500/10 py-3 text-white/75">
-                  <Heart className="h-4 w-4" />
-                  <MessageCircle className="h-4 w-4" />
-                  <Share2 className="h-4 w-4" />
-                  <Music2 className="h-3.5 w-3.5" />
-                </div>
+                    <div className="absolute bottom-[20%] right-1.5 flex w-[17%] flex-col items-center justify-end gap-3 rounded-lg border border-dashed border-rose-400/55 bg-rose-500/10 py-3 text-white/75">
+                      <Heart className="h-4 w-4" />
+                      <MessageCircle className="h-4 w-4" />
+                      <Share2 className="h-4 w-4" />
+                      <Music2 className="h-3.5 w-3.5" />
+                    </div>
 
-                <div className="absolute inset-x-0 bottom-0 flex h-[20%] flex-col justify-end gap-1.5 border-t border-dashed border-rose-400/55 bg-rose-500/10 p-3">
-                  <div className="h-2 w-24 rounded bg-white/25" />
-                  <div className="h-1.5 w-36 rounded bg-white/18" />
-                  <span className="font-mono text-[9px] uppercase tracking-wider text-rose-300/90">
-                    Avoid Caption Overlap
-                  </span>
-                </div>
+                    <div className="absolute inset-x-0 bottom-0 flex h-[20%] flex-col justify-end gap-1.5 border-t border-dashed border-rose-400/55 bg-rose-500/10 p-3">
+                      <div className="h-2 w-24 rounded bg-white/25" />
+                      <div className="h-1.5 w-36 rounded bg-white/18" />
+                      <span className="font-mono text-[9px] uppercase tracking-wider text-rose-300/90">
+                        Avoid Caption Overlap
+                      </span>
+                    </div>
 
-                <div className="absolute left-3 right-[20%] top-1/2 -translate-y-1/2 border-t border-dashed border-cyan-400/45" />
+                    <div className="absolute left-3 right-[20%] top-1/2 -translate-y-1/2 border-t border-dashed border-cyan-400/45" />
+                  </>
+                )}
+
+                {(outputRatio === '4:5' || outputRatio === '1:1' || outputRatio === '3:4') && (
+                  <>
+                    <div className="absolute inset-[5%] rounded-lg border border-dashed border-cyan-400/55" />
+                    <div className="absolute inset-x-0 top-0 flex h-[9%] items-end justify-between border-b border-dashed border-amber-400/45 bg-amber-500/8 px-3 pb-1">
+                      <span className="font-mono text-[9px] uppercase tracking-wider text-amber-300/90">
+                        {outputRatio === '3:4'
+                          ? 'Portrait Feed Safe Margin'
+                          : 'IG / FB Feed Safe Frame'}
+                      </span>
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 flex h-[11%] items-center justify-between border-t border-dashed border-rose-400/50 bg-rose-500/8 px-3">
+                      <span className="font-mono text-[9px] uppercase tracking-wider text-rose-300/90">
+                        Keep Text Inside Inner Box
+                      </span>
+                    </div>
+                  </>
+                )}
+
+                {outputRatio === '16:9' && (
+                  <>
+                    <div className="absolute inset-x-0 top-0 flex h-[13%] items-end justify-between border-b border-dashed border-amber-400/50 bg-amber-500/8 px-3 pb-1.5">
+                      <span className="font-mono text-[9px] uppercase tracking-wider text-amber-300/90">
+                        YouTube Title Overlay Safe-Zone
+                      </span>
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 flex h-[17%] items-center justify-between border-t border-dashed border-rose-400/55 bg-rose-500/10 px-3">
+                      <span className="font-mono text-[9px] uppercase tracking-wider text-rose-300/90">
+                        YouTube Player Controls Bar
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -294,7 +426,7 @@ export const ReelPhonePreview: React.FC<ReelPhonePreviewProps> = ({
       </div>
 
       {/* Integrated Cut-Clip Play/Pause + Touch Scrubber Bar (Strict 0 -> clipDuration) */}
-      <div className="mt-2 flex w-full max-w-[380px] items-center gap-2.5 lg:max-w-[420px]">
+      <div className="mt-2 flex w-full max-w-[380px] items-center gap-2.5 lg:max-w-[440px]">
         <button
           type="button"
           onClick={onTogglePlay}

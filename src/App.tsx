@@ -3,11 +3,13 @@ import type {
   CaptionStyle,
   CloudAiEngine,
   CropBox,
+  CropBoxRatioMode,
   ExportQuality,
   HardwareMode,
   LanguageMode,
   LayoutPreset,
   ModelLoadProgress,
+  OutputAspectRatio,
   SeamStyle,
   SlangRule,
   StudioSnapshot,
@@ -22,6 +24,7 @@ import {
   getDefaultCropBoxes,
   getTargetBoxAspectRatio,
   lockBoxToTargetAspect,
+  resolveCropBoxTargetAspect,
 } from './utils/cropMath';
 import {
   applySlangRulesToWords,
@@ -215,8 +218,13 @@ export default function App() {
     return () => mq.removeEventListener('change', sync);
   }, []);
 
-  // Crop & Layout state
-  const initialBoxes = getDefaultCropBoxes('split_50_50', 1920, 1080);
+  // Crop, Output Ratio & Layout state
+  const [outputRatio, setOutputRatio] = useState<OutputAspectRatio>('9:16');
+  const [facecamCropMode, setFacecamCropMode] =
+    useState<CropBoxRatioMode>('auto');
+  const [gameplayCropMode, setGameplayCropMode] =
+    useState<CropBoxRatioMode>('auto');
+  const initialBoxes = getDefaultCropBoxes('split_50_50', 1920, 1080, '9:16');
   const [layoutPreset, setLayoutPreset] = useState<LayoutPreset>('split_50_50');
   const [seamStyle, setSeamStyle] = useState<SeamStyle>('glow');
   const [aspectLock, setAspectLock] = useState<boolean>(true);
@@ -432,6 +440,9 @@ export default function App() {
   // Snapshot helpers for Undo / Redo
   const captureSnapshot = useCallback(
     (overrides?: Partial<StudioSnapshot>): StudioSnapshot => ({
+      outputRatio,
+      facecamCropMode,
+      gameplayCropMode,
       facecamBox,
       gameplayBox,
       layoutPreset,
@@ -444,6 +455,9 @@ export default function App() {
       ...overrides,
     }),
     [
+      outputRatio,
+      facecamCropMode,
+      gameplayCropMode,
       facecamBox,
       gameplayBox,
       layoutPreset,
@@ -466,6 +480,9 @@ export default function App() {
   }, []);
 
   const applySnapshot = useCallback((snap: StudioSnapshot) => {
+    setOutputRatio(snap.outputRatio);
+    setFacecamCropMode(snap.facecamCropMode);
+    setGameplayCropMode(snap.gameplayCropMode);
     setFacecamBox(snap.facecamBox);
     setGameplayBox(snap.gameplayBox);
     setLayoutPreset(snap.layoutPreset);
@@ -769,16 +786,17 @@ export default function App() {
         'split_50_50',
         DEMO_WIDTH,
         DEMO_HEIGHT,
+        outputRatio,
       );
       demoBoxes.facecam = lockBoxToTargetAspect(
         { x: 0.03, y: 0.06, w: 0.3, h: 0.44 },
-        getTargetBoxAspectRatio('split_50_50', 'facecam'),
+        getTargetBoxAspectRatio('split_50_50', 'facecam', outputRatio),
         DEMO_WIDTH,
         DEMO_HEIGHT,
       );
       demoBoxes.gameplay = lockBoxToTargetAspect(
         { x: 0.35, y: 0.06, w: 0.52, h: 0.88 },
-        getTargetBoxAspectRatio('split_50_50', 'gameplay'),
+        getTargetBoxAspectRatio('split_50_50', 'gameplay', outputRatio),
         DEMO_WIDTH,
         DEMO_HEIGHT,
       );
@@ -794,6 +812,8 @@ export default function App() {
       setLayoutPreset('split_50_50');
       setSeamStyle('glow');
       setAspectLock(true);
+      setFacecamCropMode('auto');
+      setGameplayCropMode('auto');
       setFacecamBox(demoBoxes.facecam);
       setGameplayBox(demoBoxes.gameplay);
       setTrimStart(0);
@@ -808,6 +828,9 @@ export default function App() {
 
       historyRef.current = [
         {
+          outputRatio,
+          facecamCropMode: 'auto',
+          gameplayCropMode: 'auto',
           facecamBox: demoBoxes.facecam,
           gameplayBox: demoBoxes.gameplay,
           layoutPreset: 'split_50_50',
@@ -822,7 +845,7 @@ export default function App() {
       historyIndexRef.current = 0;
       setHistoryMeta({ index: 0, length: 1 });
     },
-    [replaceExportResult, stopAndClearAiAudioPreview],
+    [outputRatio, replaceExportResult, stopAndClearAiAudioPreview],
   );
 
   // Support ?autostart=1 (Stage 2 Editor) or ?autostart=cut (Stage 1 Cut Screen)
@@ -969,7 +992,14 @@ export default function App() {
       if (currentUrl && initializedVideoUrlRef.current !== currentUrl) {
         initializedVideoUrlRef.current = currentUrl;
 
-        const boxes = getDefaultCropBoxes(layoutPreset, realWidth, realHeight);
+        const boxes = getDefaultCropBoxes(
+          layoutPreset,
+          realWidth,
+          realHeight,
+          outputRatio,
+        );
+        setFacecamCropMode('auto');
+        setGameplayCropMode('auto');
         setFacecamBox(boxes.facecam);
         setGameplayBox(boxes.gameplay);
         setTrimStart(0);
@@ -979,6 +1009,9 @@ export default function App() {
 
         historyRef.current = [
           {
+            outputRatio,
+            facecamCropMode: 'auto',
+            gameplayCropMode: 'auto',
             facecamBox: boxes.facecam,
             gameplayBox: boxes.gameplay,
             layoutPreset,
@@ -998,7 +1031,7 @@ export default function App() {
       // NEVER call video.currentTime = ... inside metadata/durationchange after initial load!
       // (Preventing mid-playback stalls on Android Chrome when durationchange fires.)
     },
-    [layoutPreset, seamStyle, aspectLock],
+    [layoutPreset, seamStyle, aspectLock, outputRatio],
   );
 
   // Trigger masterVideo.load() STRICTLY when videoUrl changes (NEVER revoke blob URLs in cleanup!)
@@ -1383,6 +1416,7 @@ export default function App() {
     isPlaying,
     isExporting,
     currentTime,
+    outputRatio,
     layoutPreset,
     seamStyle,
     facecamBox,
@@ -1546,26 +1580,71 @@ export default function App() {
     captureSnapshot,
   ]);
 
-  // Crop & Layout handlers with Undo history
+  // Output Ratio, Crop & Layout handlers with Undo history
+  const handleOutputRatioChange = (nextRatio: OutputAspectRatio) => {
+    const w = videoMeta?.width ?? 1920;
+    const h = videoMeta?.height ?? 1080;
+    const faceAspect = resolveCropBoxTargetAspect({
+      mode: facecamCropMode,
+      preset: layoutPreset,
+      role: 'facecam',
+      outputRatio: nextRatio,
+      aspectLock,
+    });
+    const gameAspect = resolveCropBoxTargetAspect({
+      mode: gameplayCropMode,
+      preset: layoutPreset,
+      role: 'gameplay',
+      outputRatio: nextRatio,
+      aspectLock,
+    });
+    const nextFace =
+      faceAspect !== null
+        ? lockBoxToTargetAspect(facecamBox, faceAspect, w, h)
+        : facecamBox;
+    const nextGame =
+      gameAspect !== null
+        ? lockBoxToTargetAspect(gameplayBox, gameAspect, w, h)
+        : gameplayBox;
+
+    replaceExportResult(null);
+    setOutputRatio(nextRatio);
+    setFacecamBox(nextFace);
+    setGameplayBox(nextGame);
+    pushHistory(
+      captureSnapshot({
+        outputRatio: nextRatio,
+        facecamBox: nextFace,
+        gameplayBox: nextGame,
+      }),
+    );
+  };
+
   const handleLayoutPresetChange = (nextPreset: LayoutPreset) => {
     const w = videoMeta?.width ?? 1920;
     const h = videoMeta?.height ?? 1080;
-    const nextFace = aspectLock
-      ? lockBoxToTargetAspect(
-          facecamBox,
-          getTargetBoxAspectRatio(nextPreset, 'facecam'),
-          w,
-          h,
-        )
-      : facecamBox;
-    const nextGame = aspectLock
-      ? lockBoxToTargetAspect(
-          gameplayBox,
-          getTargetBoxAspectRatio(nextPreset, 'gameplay'),
-          w,
-          h,
-        )
-      : gameplayBox;
+    const faceAspect = resolveCropBoxTargetAspect({
+      mode: facecamCropMode,
+      preset: nextPreset,
+      role: 'facecam',
+      outputRatio,
+      aspectLock,
+    });
+    const gameAspect = resolveCropBoxTargetAspect({
+      mode: gameplayCropMode,
+      preset: nextPreset,
+      role: 'gameplay',
+      outputRatio,
+      aspectLock,
+    });
+    const nextFace =
+      faceAspect !== null
+        ? lockBoxToTargetAspect(facecamBox, faceAspect, w, h)
+        : facecamBox;
+    const nextGame =
+      gameAspect !== null
+        ? lockBoxToTargetAspect(gameplayBox, gameAspect, w, h)
+        : gameplayBox;
 
     setLayoutPreset(nextPreset);
     setFacecamBox(nextFace);
@@ -1582,23 +1661,51 @@ export default function App() {
   const handleAspectLockChange = (locked: boolean) => {
     setAspectLock(locked);
     if (locked && videoMeta) {
-      const nextFace = lockBoxToTargetAspect(
-        facecamBox,
-        getTargetBoxAspectRatio(layoutPreset, 'facecam'),
-        videoMeta.width,
-        videoMeta.height,
-      );
-      const nextGame = lockBoxToTargetAspect(
-        gameplayBox,
-        getTargetBoxAspectRatio(layoutPreset, 'gameplay'),
-        videoMeta.width,
-        videoMeta.height,
-      );
+      const nextFaceMode: CropBoxRatioMode =
+        facecamCropMode === 'free' ? 'auto' : facecamCropMode;
+      const nextGameMode: CropBoxRatioMode =
+        gameplayCropMode === 'free' ? 'auto' : gameplayCropMode;
+      const faceAspect = resolveCropBoxTargetAspect({
+        mode: nextFaceMode,
+        preset: layoutPreset,
+        role: 'facecam',
+        outputRatio,
+        aspectLock: true,
+      });
+      const gameAspect = resolveCropBoxTargetAspect({
+        mode: nextGameMode,
+        preset: layoutPreset,
+        role: 'gameplay',
+        outputRatio,
+        aspectLock: true,
+      });
+      const nextFace =
+        faceAspect !== null
+          ? lockBoxToTargetAspect(
+              facecamBox,
+              faceAspect,
+              videoMeta.width,
+              videoMeta.height,
+            )
+          : facecamBox;
+      const nextGame =
+        gameAspect !== null
+          ? lockBoxToTargetAspect(
+              gameplayBox,
+              gameAspect,
+              videoMeta.width,
+              videoMeta.height,
+            )
+          : gameplayBox;
+      setFacecamCropMode(nextFaceMode);
+      setGameplayCropMode(nextGameMode);
       setFacecamBox(nextFace);
       setGameplayBox(nextGame);
       pushHistory(
         captureSnapshot({
           aspectLock: locked,
+          facecamCropMode: nextFaceMode,
+          gameplayCropMode: nextGameMode,
           facecamBox: nextFace,
           gameplayBox: nextGame,
         }),
@@ -1606,6 +1713,76 @@ export default function App() {
     } else {
       pushHistory(captureSnapshot({ aspectLock: locked }));
     }
+  };
+
+  const handleBoxCropModeChange = (
+    role: 'facecam' | 'gameplay',
+    mode: CropBoxRatioMode,
+  ) => {
+    const w = videoMeta?.width ?? 1920;
+    const h = videoMeta?.height ?? 1080;
+    const nextAspectLock = mode === 'auto' ? true : aspectLock;
+    if (mode === 'auto' && !aspectLock) {
+      setAspectLock(true);
+    }
+
+    const targetAspect = resolveCropBoxTargetAspect({
+      mode,
+      preset: layoutPreset,
+      role,
+      outputRatio,
+      aspectLock: nextAspectLock,
+    });
+
+    if (role === 'facecam') {
+      const nextBox =
+        targetAspect !== null
+          ? lockBoxToTargetAspect(facecamBox, targetAspect, w, h)
+          : facecamBox;
+      setFacecamCropMode(mode);
+      setFacecamBox(nextBox);
+      pushHistory(
+        captureSnapshot({
+          aspectLock: nextAspectLock,
+          facecamCropMode: mode,
+          facecamBox: nextBox,
+        }),
+      );
+    } else {
+      const nextBox =
+        targetAspect !== null
+          ? lockBoxToTargetAspect(gameplayBox, targetAspect, w, h)
+          : gameplayBox;
+      setGameplayCropMode(mode);
+      setGameplayBox(nextBox);
+      pushHistory(
+        captureSnapshot({
+          aspectLock: nextAspectLock,
+          gameplayCropMode: mode,
+          gameplayBox: nextBox,
+        }),
+      );
+    }
+  };
+
+  const handleResetCrops = () => {
+    const w = videoMeta?.width ?? 1920;
+    const h = videoMeta?.height ?? 1080;
+    const defaults = getDefaultCropBoxes(layoutPreset, w, h, outputRatio);
+    setAspectLock(true);
+    setFacecamCropMode('auto');
+    setGameplayCropMode('auto');
+    setFacecamBox(defaults.facecam);
+    setGameplayBox(defaults.gameplay);
+    pushHistory(
+      captureSnapshot({
+        aspectLock: true,
+        facecamCropMode: 'auto',
+        gameplayCropMode: 'auto',
+        facecamBox: defaults.facecam,
+        gameplayBox: defaults.gameplay,
+      }),
+    );
   };
 
   const handleCropChange = (
@@ -2179,7 +2356,7 @@ export default function App() {
     setExportProgress({
       percent: 0,
       etaSeconds: Math.max(0.5, trimEnd - trimStart),
-      message: 'Initializing 9:16 offscreen canvas encoder...',
+      message: `Initializing ${outputRatio} offscreen canvas encoder...`,
     });
 
     try {
@@ -2191,6 +2368,7 @@ export default function App() {
           sourceHeight: videoMeta.height,
           trimStart,
           trimEnd,
+          outputRatio,
           layoutPreset,
           seamStyle,
           facecamBox,
@@ -2339,6 +2517,7 @@ export default function App() {
         stage={stage}
         hasVideo={Boolean(videoMeta)}
         videoName={videoMeta?.name}
+        outputRatio={outputRatio}
         trimStart={trimStart}
         trimEnd={trimEnd}
         cloudEngine={cloudEngine}
@@ -2433,6 +2612,8 @@ export default function App() {
           currentTime={currentTime}
           trimStart={trimStart}
           trimEnd={trimEnd}
+          outputRatio={outputRatio}
+          onOutputRatioChange={handleOutputRatioChange}
           isPlaying={isPlaying}
           loopCut={loopCut}
           playbackRate={playbackRate}
@@ -2470,24 +2651,32 @@ export default function App() {
                 isDemo={videoMeta.isDemo}
                 videoWidth={videoMeta.width}
                 videoHeight={videoMeta.height}
+                outputRatio={outputRatio}
                 layoutPreset={layoutPreset}
                 seamStyle={seamStyle}
                 aspectLock={aspectLock}
+                facecamCropMode={facecamCropMode}
+                gameplayCropMode={gameplayCropMode}
                 facecamBox={facecamBox}
                 gameplayBox={gameplayBox}
+                onOutputRatioChange={handleOutputRatioChange}
                 onLayoutPresetChange={handleLayoutPresetChange}
                 onSeamStyleChange={handleSeamStyleChange}
                 onAspectLockChange={handleAspectLockChange}
+                onBoxCropModeChange={handleBoxCropModeChange}
+                onResetCrops={handleResetCrops}
                 onCropChange={handleCropChange}
               />
             </div>
 
-            {/* Center Column (Desktop) / Top Pinned 9:16 Preview + Cut Scrubber (Mobile) */}
+            {/* Center Column (Desktop) / Top Pinned Multi-Ratio Preview + Cut Scrubber (Mobile) */}
             <div className="order-1 flex shrink-0 flex-col lg:order-none lg:h-full lg:min-w-0 lg:flex-1">
               <ReelPhonePreview
                 previewCanvasRef={previewCanvasRef}
                 timecodeRef={previewTimecodeRef}
                 scrubberFillRef={scrubberFillRef}
+                outputRatio={outputRatio}
+                onOutputRatioChange={handleOutputRatioChange}
                 showSafeZone={showSafeZone}
                 onToggleSafeZone={() => setShowSafeZone((v) => !v)}
                 isPlaying={isPlaying}
@@ -2627,6 +2816,7 @@ export default function App() {
       <ExportModal
         open={exportModalOpen}
         onClose={() => !isExporting && setExportModalOpen(false)}
+        outputRatio={outputRatio}
         isMobileLowRam={isMobileLowRam}
         clipDurationSec={clipTotalSec}
         hasCleanedAudio={hasCleanedAudio}

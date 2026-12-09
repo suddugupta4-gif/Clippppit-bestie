@@ -3,9 +3,11 @@ import type {
   CropBox,
   ExportQuality,
   LayoutPreset,
+  OutputAspectRatio,
   SeamStyle,
   WordToken,
 } from '../types/studio';
+import { getExportDimensions, getExportFilename } from './aspectRatios';
 import { createCaptionAnimState, renderReelFrame } from './canvasRenderer';
 import { renderDemoFrameAtTime } from './demoGenerator';
 
@@ -15,6 +17,7 @@ export interface ExportReelOptions {
   sourceHeight: number;
   trimStart: number;
   trimEnd: number;
+  outputRatio: OutputAspectRatio;
   layoutPreset: LayoutPreset;
   seamStyle: SeamStyle;
   facecamBox: CropBox;
@@ -134,6 +137,7 @@ export async function exportReelVideo(
     sourceHeight,
     trimStart,
     trimEnd,
+    outputRatio,
     layoutPreset,
     seamStyle,
     facecamBox,
@@ -149,8 +153,9 @@ export async function exportReelVideo(
     signal,
   } = options;
 
-  const outWidth = quality === '1080p' ? 1080 : 720;
-  const outHeight = quality === '1080p' ? 1920 : 1280;
+  const dims = getExportDimensions(outputRatio, quality);
+  const outWidth = dims.w;
+  const outHeight = dims.h;
   const clipDuration = Math.max(0.25, trimEnd - trimStart);
 
   if (document.fonts && document.fonts.ready) {
@@ -654,11 +659,11 @@ export async function exportReelVideo(
     onProgress({
       percent: 100,
       etaSeconds: 0,
-      message: 'Finalizing vertical reel...',
+      message: `Finalizing ${outputRatio} video...`,
     });
 
     const previewUrl = URL.createObjectURL(blob);
-    const filename = `clipcraft-hinglish-reel.${extension}`;
+    const filename = getExportFilename(outputRatio, extension);
 
     return { blob, previewUrl, mimeType, extension, filename };
   } finally {

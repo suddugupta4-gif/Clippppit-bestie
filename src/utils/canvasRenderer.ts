@@ -71,6 +71,10 @@ export function easeOutExpo(x: number): number {
   return t >= 1 ? 1 : 1 - Math.pow(2, -10 * t);
 }
 
+export function computeUiScale(outWidth: number, outHeight: number): number {
+  return Math.min(outWidth, outHeight) / 540;
+}
+
 /**
  * Computes auto-fit font scale factor so measured caption lines NEVER exceed 86% of frame width.
  */
@@ -305,8 +309,9 @@ export function renderReelFrame(params: RenderFrameParams): void {
   ctx.fillRect(0, 0, outWidth, outHeight);
 
   const rects = getLayoutTargetRects(layoutPreset, outWidth, outHeight);
-  // Canonical preview-to-output scale multiplier (1.0 at 540x960 preview, 2.0 at 1080x1920 export)
-  const previewScale = outWidth / 540;
+  // Canonical short-edge scale multiplier (1.0 on 540px preview short edge, 2.0 on 1080px HD export short edge)
+  const uiScale = computeUiScale(outWidth, outHeight);
+  const previewScale = uiScale;
 
   // 1. Draw Gameplay / Clip region first
   drawCroppedRegion(
@@ -321,7 +326,7 @@ export function renderReelFrame(params: RenderFrameParams): void {
     rects.gameplay.h,
   );
 
-  // 2. Draw Facecam region (Top split or Floating PiP rounded card)
+  // 2. Draw Facecam region (Split or Floating PiP rounded card)
   if (rects.facecam) {
     if (rects.isPip) {
       const { x, y, w, h, radius = Math.round(17 * previewScale) } = rects.facecam;
@@ -371,25 +376,43 @@ export function renderReelFrame(params: RenderFrameParams): void {
     }
   }
 
-  // 3. Draw Seam Divider Polish
-  if (rects.seamY !== null && seamStyle !== 'none') {
-    const seamHeight = Math.max(2, Math.round(2 * previewScale));
-    const y = Math.round(rects.seamY - seamHeight / 2);
-
+  // 3. Draw Seam Divider Polish (Horizontal for portrait/square stacks, Vertical for 16:9 side-by-side splits)
+  if (seamStyle !== 'none' && (rects.seamY !== null || rects.seamX !== null)) {
+    const seamThickness = Math.max(2, Math.round(2 * previewScale));
     ctx.save();
-    if (seamStyle === 'matte') {
-      ctx.fillStyle = '#09090B';
-      ctx.fillRect(0, y, outWidth, seamHeight);
-    } else if (seamStyle === 'glow') {
-      const grad = ctx.createLinearGradient(0, 0, outWidth, 0);
-      grad.addColorStop(0, '#06B6D4');
-      grad.addColorStop(0.5, '#E4E4E7');
-      grad.addColorStop(1, '#8B5CF6');
-      ctx.shadowColor = 'rgba(6, 182, 212, 0.65)';
-      ctx.shadowBlur = Math.round(8 * previewScale);
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, y, outWidth, seamHeight);
+
+    if (rects.seamY !== null) {
+      const y = Math.round(rects.seamY - seamThickness / 2);
+      if (seamStyle === 'matte') {
+        ctx.fillStyle = '#09090B';
+        ctx.fillRect(0, y, outWidth, seamThickness);
+      } else if (seamStyle === 'glow') {
+        const grad = ctx.createLinearGradient(0, 0, outWidth, 0);
+        grad.addColorStop(0, '#06B6D4');
+        grad.addColorStop(0.5, '#E4E4E7');
+        grad.addColorStop(1, '#8B5CF6');
+        ctx.shadowColor = 'rgba(6, 182, 212, 0.65)';
+        ctx.shadowBlur = Math.round(8 * previewScale);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, y, outWidth, seamThickness);
+      }
+    } else if (rects.seamX !== null) {
+      const x = Math.round(rects.seamX - seamThickness / 2);
+      if (seamStyle === 'matte') {
+        ctx.fillStyle = '#09090B';
+        ctx.fillRect(x, 0, seamThickness, outHeight);
+      } else if (seamStyle === 'glow') {
+        const grad = ctx.createLinearGradient(0, 0, 0, outHeight);
+        grad.addColorStop(0, '#06B6D4');
+        grad.addColorStop(0.5, '#E4E4E7');
+        grad.addColorStop(1, '#8B5CF6');
+        ctx.shadowColor = 'rgba(6, 182, 212, 0.65)';
+        ctx.shadowBlur = Math.round(8 * previewScale);
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, 0, seamThickness, outHeight);
+      }
     }
+
     ctx.restore();
   }
 

@@ -1,0 +1,47 @@
+Upgrade the Cut & Crop system to add full Output Aspect Ratio selection (`9:16`, `4:5`, `1:1`, `3:4`, `16:9`) and precision Crop-Box ratio controls across both the Cut Screen and the Editing Dashboard—WITHOUT touching or breaking the Cloudflare Workers AI transcription (`/api/transcribe`), zero-delay audio sync, Delete Clip option, single `<video>` architecture, or the 8 AE caption animations:
+
+### 1. CENTRALIZED MULTI-RATIO CONFIGURATION (`src/utils/aspectRatios.ts`)
+Create a single source of truth for all social media aspect ratios:
+- **`9:16`** (Reels / Shorts / TikTok) → Preview `540×960` | Export Mobile `720×1280` | Export HD `1080×1920` (Default)
+- **`4:5`** (Instagram / FB Portrait) → Preview `540×675` | Export Mobile `720×900` | Export HD `1080×1350`
+- **`1:1`** (Square Feed / Meme) → Preview `540×540` | Export Mobile `720×720` | Export HD `1080×1080`
+- **`3:4`** (Classic Portrait) → Preview `540×720` | Export Mobile `720×960` | Export HD `1080×1440`
+- **`16:9`** (YouTube Landscape) → Preview `960×540` | Export Mobile `1280×720` | Export HD `1920×1080`
+
+### 2. ADD RATIO SELECTION TO BOTH CUT SCREEN & EDITING DASHBOARD
+- **On Stage 1 (Clip Cut Screen):** Add a sleek, scrollable pill selector right above the **"Continue to Studio →"** button so the user can pick their target ratio (`9:16`, `4:5`, `1:1`, `3:4`, `16:9`) immediately while cutting their clip (with tiny ratio-shape icons beside each label!).
+- **On Stage 2 (Editing Dashboard):** Add the same compact **Aspect Ratio Switcher (`9:16 | 4:5 | 1:1 | 3:4 | 16:9`)** right above the Preview Frame (and inside the `Crop/Cam` tab on mobile) so users can switch output ratios live anytime without losing trims, captions, or styles!
+- Update dynamic header labels cleanly (e.g., `"4:5 Live Preview"`, `"1:1 Live Preview"`, `"Export 4:5 Video"`, etc.).
+
+### 3. UPGRADE SOURCE CROPPER UX (CAPCUT / PHOTOSHOP-LEVEL ACCURACY)
+- **Dimmed Crop Mask Overlay:** Draw a subtle translucent dark overlay (`rgba(0,0,0,0.45)`) over the areas of the source video OUTSIDE the active FACECAM and CLIP selection boxes so the creator can immediately see what stays in frame vs. what is cropped out!
+- **Individual Crop-Box Ratio Selector (`FACECAM` & `CLIP`):**
+  - Add a compact **Crop Ratio Mode** bar below the source video for the currently selected box (`FACECAM` or `CLIP`):
+    - **`Auto (Match Output)`** (Default — automatically locks each box's proportions to match its exact destination slot in the chosen `9:16` / `4:5` / `1:1` / `3:4` / `16:9` layout so zero image is wasted or stretched!)
+    - **`Free`** (Unlocked freeform rectangle)
+    - **`1:1`**, **`4:5`**, **`4:3`**, **`16:9`**, **`9:16`** (Instant 1-tap preset shapes for framing Facecam or Gameplay!)
+  - Add a **1-click `"Center & Reset Crops"`** button and subtle **Quick Nudge / Corner Snap** feedback (with full Pointer Events `setPointerCapture` + `touch-action: none` on mobile).
+- **Smart Auto-Adapt Layouts Across All Ratios (`src/utils/canvasRenderer.ts`):**
+  - On vertical/square ratios (`9:16`, `4:5`, `3:4`, `1:1`):
+    - `50/50 Split` stacks Facecam on Top + Clip on Bottom.
+    - `38/62 Split` puts 38% Facecam Top + 62% Clip Bottom.
+    - `Floating PiP Cam` renders Full Clip background + sleek rounded Facecam floating at top-center (with border & drop shadow).
+    - `Full Clip` renders 100% Clip box cleanly.
+  - On wide **`16:9`**:
+    - `50/50 Split` cleanly arranges Facecam on the **Left** and Clip on the **Right** (side-by-side split!).
+    - `38/62 Split` arranges 38% Facecam Left + 62% Clip Right.
+    - `Floating PiP Cam` renders full 16:9 Gameplay with a crisp rounded corner Facecam overlay (top-right).
+    - `Full Clip` renders 100% widescreen Clip.
+  - Always use `"cover"` center-crop `drawImage` math so faces and gameplay NEVER distort or stretch on ANY ratio!
+
+### 4. ACCURATE PREVIEW FRAME, CAPTION SCALING & EXPORT FOR ALL RATIOS
+- **Responsive Morphing Preview Frame (PC & Mobile):**
+  - Dynamically apply `style={{ aspectRatio: `${ratio.w} / ${ratio.h}` }}` on the preview canvas frame (switching smoothly from a thin phone bezel on `9:16` to a clean sleek studio monitor frame on `4:5`, `1:1`, `3:4`, and `16:9`).
+  - Constrain cleanly on **Desktop PC** (`max-w-full max-h-[calc(100dvh-210px)]`) and **Mobile** (`max-w-[92vw] max-h-[42dvh] mx-auto`) so every ratio—from tall `9:16` to wide `16:9`—fits 100% accurately on screen with zero clipping or distortion!
+  - Adapt the preview-only **Safe-Zone Overlay** automatically to the selected ratio (Reels/Shorts guides for `9:16`, IG Feed border safe-zone for `4:5` & `1:1`, YouTube player safe-zone for `16:9`).
+- **Proportional Caption Scaling Across All Ratios (`canvasRenderer.ts`):**
+  - Scale all AE caption font sizes, outlines, glows, and motion offsets using `const uiScale = Math.min(canvasW, canvasH) / 540;` (instead of only `canvasW / 540`) so captions stay crisp and proportionally balanced on `16:9`, `1:1`, `4:5`, `3:4`, AND `9:16`—while keeping **86% Auto-Fit Width Protection** and direct vertical caption dragging working on every ratio!
+- **Exact Multi-Ratio Export (`src/utils/videoExporter.ts`):**
+  - Automatically size the offscreen export `<canvas>` to the selected ratio's exact resolution (`exportMobile` on phone, `exportHD` on PC, selectable in Export Modal), name the downloaded file with the ratio (e.g. `clipcraft-4x5.mp4`, `clipcraft-1x1.mp4`, `clipcraft-9x16.mp4`, `clipcraft-16x9.mp4`), and immediately re-render a frame whenever the ratio changes while paused.
+
+Verify zero TypeScript errors, smooth transitions between all 5 aspect ratios on both PC and Mobile, and accurate exported resolutions for every ratio.
