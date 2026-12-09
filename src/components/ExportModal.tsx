@@ -7,25 +7,38 @@ import {
   FileText,
   Film,
   RotateCcw,
+  Sparkles,
   X,
 } from 'lucide-react';
 import type { ExportQuality, OutputAspectRatio } from '../types/studio';
-import { getAspectRatioSpec } from '../utils/aspectRatios';
+import {
+  EXPORT_QUALITY_ORDER,
+  EXPORT_QUALITY_PRESETS,
+  getAspectRatioSpec,
+  getExportDimensions,
+  getExportPresetSpec,
+} from '../utils/aspectRatios';
 
 export interface ExportReadyResult {
   blob: Blob;
   previewUrl: string;
   filename: string;
+  width: number;
+  height: number;
+  fps: number;
+  codecLabel: string;
+  engine: 'webcodecs' | 'mediarecorder';
 }
 
 interface ExportModalProps {
   open: boolean;
   onClose: () => void;
   outputRatio: OutputAspectRatio;
-  isMobileLowRam: boolean;
   clipDurationSec: number;
   hasCleanedAudio: boolean;
   hasCaptions: boolean;
+  hdClarity: boolean;
+  onHdClarityChange: (enabled: boolean) => void;
   isExporting: boolean;
   exportProgress: {
     percent: number;
@@ -37,6 +50,7 @@ interface ExportModalProps {
   onStartExport: (options: {
     quality: ExportQuality;
     useCleanedVocalAudio: boolean;
+    hdClarity: boolean;
   }) => void;
   onDownloadResult: () => void;
   onClearExportResult: () => void;
@@ -49,10 +63,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   open,
   onClose,
   outputRatio,
-  isMobileLowRam,
   clipDurationSec,
   hasCleanedAudio,
   hasCaptions,
+  hdClarity,
+  onHdClarityChange,
   isExporting,
   exportProgress,
   exportError,
@@ -64,13 +79,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onDownloadSrt,
   onCopyTranscript,
 }) => {
-  const [quality, setQuality] = useState<ExportQuality>(
-    isMobileLowRam ? '720p' : '1080p',
-  );
+  // Always default to true Full HD 1080p 30fps (16 Mbps) on both PC and Mobile — never downgrade silently!
+  const [quality, setQuality] = useState<ExportQuality>('1080p_30');
   const [useCleanedVocalAudio, setUseCleanedVocalAudio] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const ratioSpec = getAspectRatioSpec(outputRatio);
+  const activePreset = getExportPresetSpec(quality);
   const exportNoun = outputRatio === '9:16' ? 'Reel' : 'Video';
 
   const handleCopy = async () => {
@@ -104,7 +119,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl border border-white/10 bg-zinc-900/95 p-5 shadow-2xl backdrop-blur-xl"
+            className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border border-white/10 bg-zinc-900/95 p-5 shadow-2xl backdrop-blur-xl"
           >
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -196,28 +211,33 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     </span>
                   </div>
                   {sizeMb && (
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-emerald-200/80">
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-emerald-200/90">
                       {sizeMb} MB
                     </span>
                   )}
                 </div>
 
-                {/* Export Ready Summary (Single-video architecture: zero second <video> decoder!) */}
-                <div className="flex flex-col items-center gap-2 rounded-xl border border-white/10 bg-zinc-950/90 px-4 py-5 text-center">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-full border border-emerald-500/35 bg-emerald-500/15 text-emerald-400">
-                    <Check className="h-5 w-5" />
-                  </div>
-                  <p className="text-xs font-semibold text-zinc-100">
-                    {outputRatio} {exportNoun} Rendered &amp; Ready
-                  </p>
-                  <p className="text-[11px] leading-relaxed text-zinc-400">
-                    Your download started automatically. Click below anytime to
-                    save another copy of{' '}
-                    <span className="font-mono text-zinc-300">
-                      {exportResult.filename}
-                    </span>
-                    .
-                  </p>
+                {/* Exact Output Stats Verification Badge */}
+                <div
+                  data-testid="export-stats-line"
+                  className="rounded-lg border border-white/10 bg-zinc-950/80 px-3 py-2 text-center font-mono text-[11px] tabular-nums text-cyan-200"
+                >
+                  {exportResult.width}×{exportResult.height} • {exportResult.fps}
+                  fps • {exportResult.codecLabel}
+                  {sizeMb ? ` • ${sizeMb} MB` : ''}
+                </div>
+
+                {/* Working Preview Player for Completed Export */}
+                <div className="overflow-hidden rounded-xl border border-white/10 bg-black">
+                  <video
+                    key={exportResult.previewUrl}
+                    src={exportResult.previewUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    data-testid="export-preview-player"
+                    className="mx-auto max-h-52 w-full bg-black object-contain"
+                  />
                 </div>
 
                 <div className="flex gap-2">
@@ -277,62 +297,100 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             ) : (
               <div className="space-y-4">
-                {/* Quality Selector */}
+                {/* Quality & FPS Presets (never secretly downgraded on mobile) */}
                 <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-zinc-300">
+                      Resolution &amp; Frame Rate
+                    </span>
+                    <span className="font-mono text-[10px] text-cyan-300">
+                      H.264 MP4 · 192 kbps AAC
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {EXPORT_QUALITY_ORDER.map((presetId) => {
+                      const preset = EXPORT_QUALITY_PRESETS[presetId];
+                      const dims = getExportDimensions(outputRatio, presetId);
+                      const selected = quality === presetId;
+                      return (
+                        <button
+                          key={presetId}
+                          type="button"
+                          onClick={() => setQuality(presetId)}
+                          aria-pressed={selected}
+                          data-testid={`export-quality-${presetId}`}
+                          className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                            selected
+                              ? 'border-cyan-500/50 bg-cyan-500/12 text-zinc-100'
+                              : 'border-white/10 bg-zinc-950/60 text-zinc-400 hover:border-white/20'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 text-xs font-semibold">
+                            <span className="truncate">{preset.title}</span>
+                            {preset.badge && (
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                                  presetId === '1440p_30'
+                                    ? 'bg-violet-500/20 text-violet-200'
+                                    : 'bg-cyan-500/15 text-cyan-300'
+                                }`}
+                              >
+                                {preset.badge}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[10px] tabular-nums text-zinc-400">
+                            {dims.w}×{dims.h} · {preset.bitrateMbps} Mbps
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-zinc-500">
+                            {preset.hint}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Visual Grade Toggle: Original vs HD Clarity & Color Pop */}
+                <div className="space-y-1.5">
                   <span className="text-xs font-medium text-zinc-300">
-                    Output Resolution
+                    Visual Clarity Grade
                   </span>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() => setQuality('1080p')}
-                      aria-pressed={quality === '1080p'}
-                      data-testid="export-quality-1080p"
-                      className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                        quality === '1080p'
+                      onClick={() => onHdClarityChange(false)}
+                      aria-pressed={!hdClarity}
+                      data-testid="clarity-original-btn"
+                      className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                        !hdClarity
                           ? 'border-cyan-500/50 bg-cyan-500/12 text-zinc-100'
                           : 'border-white/10 bg-zinc-950/60 text-zinc-400 hover:border-white/20'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1 text-xs font-semibold">
-                        <span>
-                          {ratioSpec.exportHD.w}×{ratioSpec.exportHD.h} Full HD
-                        </span>
-                        {!isMobileLowRam && (
-                          <span className="rounded bg-cyan-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase text-cyan-300">
-                            PC
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-zinc-500">
-                        30fps · 10 Mbps crisp
+                      <div className="text-xs font-semibold">Original</div>
+                      <div className="mt-0.5 text-[10px] text-zinc-500">
+                        Untouched pixels
                       </div>
                     </button>
 
                     <button
                       type="button"
-                      onClick={() => setQuality('720p')}
-                      aria-pressed={quality === '720p'}
-                      data-testid="export-quality-720p"
-                      className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                        quality === '720p'
+                      onClick={() => onHdClarityChange(true)}
+                      aria-pressed={hdClarity}
+                      data-testid="clarity-boost-btn"
+                      className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                        hdClarity
                           ? 'border-cyan-500/50 bg-cyan-500/12 text-zinc-100'
                           : 'border-white/10 bg-zinc-950/60 text-zinc-400 hover:border-white/20'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1 text-xs font-semibold">
-                        <span>
-                          {ratioSpec.exportMobile.w}×{ratioSpec.exportMobile.h}{' '}
-                          Fast
-                        </span>
-                        {isMobileLowRam && (
-                          <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase text-emerald-300">
-                            Mobile
-                          </span>
-                        )}
+                      <div className="flex items-center gap-1 text-xs font-semibold">
+                        <Sparkles className="h-3 w-3 text-cyan-400" />
+                        HD Clarity &amp; Pop
                       </div>
-                      <div className="mt-0.5 text-[11px] text-zinc-500">
-                        30fps · 6 Mbps safe
+                      <div className="mt-0.5 text-[10px] text-zinc-500">
+                        Crisp contrast + color
                       </div>
                     </button>
                   </div>
@@ -354,7 +412,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     <p className="mt-0.5 text-[11px] text-zinc-500">
                       {hasCleanedAudio
                         ? 'Replaces original audio with the vocal-isolated DSP track.'
-                        : 'Off by default to keep original stereo audio. Run AI Captions first to enable.'}
+                        : 'Off by default to keep original 48kHz stereo audio. Run AI Captions first to enable.'}
                     </p>
                   </div>
                 </label>
@@ -369,13 +427,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   whileTap={{ scale: 0.98 }}
                   type="button"
                   onClick={() =>
-                    onStartExport({ quality, useCleanedVocalAudio })
+                    onStartExport({
+                      quality,
+                      useCleanedVocalAudio,
+                      hdClarity,
+                    })
                   }
+                  data-testid="render-export-btn"
                   className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-violet-500 text-xs font-semibold text-zinc-950 transition-opacity hover:opacity-95"
                 >
                   <Download className="h-4 w-4" />
-                  Render {quality === '1080p' ? '1080p' : '720p'} {outputRatio}{' '}
-                  {exportNoun}
+                  Render {activePreset.shortTitle} {outputRatio} MP4
                 </motion.button>
 
                 {/* 1-Click Secondary Actions: Download .SRT + Copy Transcript */}

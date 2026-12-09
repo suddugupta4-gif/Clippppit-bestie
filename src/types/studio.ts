@@ -139,7 +139,7 @@ export interface SlangRule {
   to: string;
 }
 
-export type ExportQuality = '1080p' | '720p';
+export type ExportQuality = '1080p_30' | '1080p_60' | '1440p_30' | '720p_30';
 
 export type HardwareMode = 'webgpu' | 'wasm' | 'detecting';
 

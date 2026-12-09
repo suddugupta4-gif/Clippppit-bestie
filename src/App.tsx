@@ -316,6 +316,7 @@ export default function App() {
   // Modals & Export state
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
+  const [hdClarity, setHdClarity] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState({
     percent: 0,
@@ -362,6 +363,7 @@ export default function App() {
     trimStart,
     trimEnd,
     syncOffsetMs,
+    hdClarity,
     isPlaying,
     isExporting,
     loopCut,
@@ -380,6 +382,7 @@ export default function App() {
     trimStart,
     trimEnd,
     syncOffsetMs,
+    hdClarity,
     isPlaying,
     isExporting,
     loopCut,
@@ -1376,6 +1379,7 @@ export default function App() {
           captionStyle: st.captionStyle,
           clipTimeSec: Math.max(0, currentTimeRef.current - st.trimStart),
           syncOffsetMs: st.syncOffsetMs,
+          hdClarity: st.hdClarity,
           animState: captionAnimStateRef.current,
         });
       }
@@ -1426,6 +1430,7 @@ export default function App() {
     trimStart,
     trimEnd,
     syncOffsetMs,
+    hdClarity,
     drawCurrentPreviewFrame,
     syncDomPlaybackIndicators,
   ]);
@@ -2337,10 +2342,11 @@ export default function App() {
     await navigator.clipboard.writeText(formatPlainTranscript(words));
   };
 
-  // Start 1080x1920 / 720x1280 Reel Export by REUSING the single master <video> element
+  // Start True Full HD / 2K MP4 Export via hardware WebCodecs (with single-<video> MediaRecorder fallback)
   const handleStartExport = async (opts: {
     quality: ExportQuality;
     useCleanedVocalAudio: boolean;
+    hdClarity: boolean;
   }) => {
     if (!videoMeta) return;
     setIsPlaying(false);
@@ -2356,7 +2362,7 @@ export default function App() {
     setExportProgress({
       percent: 0,
       etaSeconds: Math.max(0.5, trimEnd - trimStart),
-      message: `Initializing ${outputRatio} offscreen canvas encoder...`,
+      message: `Initializing ${outputRatio} MP4 hardware encoder...`,
     });
 
     try {
@@ -2364,6 +2370,9 @@ export default function App() {
         videoMeta.isDemo ? null : masterVideoRef.current,
         {
           isDemo: videoMeta.isDemo,
+          videoFile: videoMeta.isDemo
+            ? null
+            : (videoFile ?? videoMeta.file ?? null),
           sourceWidth: videoMeta.width,
           sourceHeight: videoMeta.height,
           trimStart,
@@ -2377,9 +2386,11 @@ export default function App() {
           captionStyle,
           syncOffsetMs,
           quality: opts.quality,
+          hdClarity: opts.hdClarity,
           useCleanedVocalAudio: opts.useCleanedVocalAudio,
           cleanedAudioBuffer: cleanedAudioRef.current,
           demoAudioBuffer: videoMeta.isDemo ? decodedAudioRef.current : null,
+          decodedAudioBuffer: videoMeta.isDemo ? null : decodedAudioRef.current,
           onProgress: setExportProgress,
           signal: controller.signal,
         },
@@ -2389,6 +2400,11 @@ export default function App() {
         blob: result.blob,
         previewUrl: result.previewUrl,
         filename: result.filename,
+        width: result.width,
+        height: result.height,
+        fps: result.fps,
+        codecLabel: result.codecLabel,
+        engine: result.engine,
       });
 
       // Automatically trigger file download on completion
@@ -2679,6 +2695,8 @@ export default function App() {
                 onOutputRatioChange={handleOutputRatioChange}
                 showSafeZone={showSafeZone}
                 onToggleSafeZone={() => setShowSafeZone((v) => !v)}
+                hdClarity={hdClarity}
+                onToggleHdClarity={() => setHdClarity((v) => !v)}
                 isPlaying={isPlaying}
                 loopCut={loopCut}
                 onTogglePlay={handleTogglePlay}
@@ -2817,10 +2835,11 @@ export default function App() {
         open={exportModalOpen}
         onClose={() => !isExporting && setExportModalOpen(false)}
         outputRatio={outputRatio}
-        isMobileLowRam={isMobileLowRam}
         clipDurationSec={clipTotalSec}
         hasCleanedAudio={hasCleanedAudio}
         hasCaptions={words.length > 0}
+        hdClarity={hdClarity}
+        onHdClarityChange={setHdClarity}
         isExporting={isExporting}
         exportProgress={exportProgress}
         exportError={exportError}

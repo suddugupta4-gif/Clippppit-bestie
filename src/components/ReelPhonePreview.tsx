@@ -8,6 +8,7 @@ import {
   Play,
   Repeat,
   Share2,
+  Sparkles,
 } from 'lucide-react';
 import type { OutputAspectRatio } from '../types/studio';
 import { getAspectRatioSpec } from '../utils/aspectRatios';
@@ -24,6 +25,8 @@ interface ReelPhonePreviewProps {
   onOutputRatioChange: (ratio: OutputAspectRatio) => void;
   showSafeZone: boolean;
   onToggleSafeZone: () => void;
+  hdClarity?: boolean;
+  onToggleHdClarity?: () => void;
   isPlaying: boolean;
   loopCut: boolean;
   onTogglePlay: () => void;
@@ -45,6 +48,8 @@ export const ReelPhonePreview: React.FC<ReelPhonePreviewProps> = ({
   onOutputRatioChange,
   showSafeZone,
   onToggleSafeZone,
+  hdClarity = false,
+  onToggleHdClarity,
   isPlaying,
   loopCut,
   onTogglePlay,
@@ -254,20 +259,40 @@ export const ReelPhonePreview: React.FC<ReelPhonePreviewProps> = ({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={onToggleSafeZone}
-            aria-pressed={showSafeZone}
-            data-testid="safe-zone-toggle-btn"
-            className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors sm:min-h-[26px] whitespace-nowrap ${
-              showSafeZone
-                ? 'border-violet-500/50 bg-violet-500/15 text-violet-200'
-                : 'border-white/10 bg-zinc-900/80 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
-            }`}
-          >
-            <Eye className="h-3 w-3" />
-            Safe-Zone
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onToggleHdClarity && (
+              <button
+                type="button"
+                onClick={onToggleHdClarity}
+                aria-pressed={hdClarity}
+                data-testid="hd-clarity-preview-toggle"
+                title="Preview subtle HD Clarity & Color Pop grade on video layers"
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors sm:min-h-[26px] whitespace-nowrap ${
+                  hdClarity
+                    ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                    : 'border-white/10 bg-zinc-900/80 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                }`}
+              >
+                <Sparkles className="h-3 w-3" />
+                HD Pop
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onToggleSafeZone}
+              aria-pressed={showSafeZone}
+              data-testid="safe-zone-toggle-btn"
+              className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors sm:min-h-[26px] whitespace-nowrap ${
+                showSafeZone
+                  ? 'border-violet-500/50 bg-violet-500/15 text-violet-200'
+                  : 'border-white/10 bg-zinc-900/80 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+              }`}
+            >
+              <Eye className="h-3 w-3" />
+              Safe-Zone
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center justify-center lg:justify-start">

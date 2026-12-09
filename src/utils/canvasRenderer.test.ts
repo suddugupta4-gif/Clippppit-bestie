@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  HD_CLARITY_FILTER,
   computeAutoFitFontScale,
   computePhraseFadeAlpha,
   computeSafeCaptionFontScale,
@@ -74,5 +75,12 @@ test('computePhraseFadeAlpha produces smooth 60ms entrance/exit fades and full o
 test('hexToRgba formats hex colors cleanly for radial glow effects', () => {
   assert.equal(hexToRgba('#00E5FF', 0.5), 'rgba(0, 229, 255, 0.5)');
   assert.equal(hexToRgba('#FFE600', 0), 'rgba(255, 230, 0, 0)');
+});
+
+test('HD_CLARITY_FILTER applies subtle studio contrast/saturation/brightness boost', () => {
+  assert.equal(
+    HD_CLARITY_FILTER,
+    'contrast(1.06) saturate(1.12) brightness(1.02)',
+  );
 });
 

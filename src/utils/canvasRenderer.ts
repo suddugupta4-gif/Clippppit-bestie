@@ -13,7 +13,26 @@ import {
   isHypeWord,
 } from './hinglishEngine';
 
-export type VideoDrawable = HTMLVideoElement | HTMLCanvasElement;
+export interface DrawableVideoSample {
+  draw(
+    context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    sx: number,
+    sy: number,
+    sWidth: number,
+    sHeight: number,
+    dx: number,
+    dy: number,
+    dWidth?: number,
+    dHeight?: number,
+  ): void;
+}
+
+export type VideoDrawable =
+  | HTMLVideoElement
+  | HTMLCanvasElement
+  | DrawableVideoSample;
+
+export const HD_CLARITY_FILTER = 'contrast(1.06) saturate(1.12) brightness(1.02)';
 
 /** Mutable ref-friendly state for smooth frame-to-frame AE Neon Glow Pill fluid morphing */
 export interface CaptionAnimState {
@@ -48,6 +67,8 @@ export interface RenderFrameParams {
   /** Time relative to trimStart (in seconds) */
   clipTimeSec: number;
   syncOffsetMs: number;
+  /** Optional subtle video-only clarity boost (never touches caption colors) */
+  hdClarity?: boolean;
   animState?: CaptionAnimState;
 }
 
@@ -184,9 +205,21 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
+function isDrawableVideoSample(
+  source: VideoDrawable,
+): source is DrawableVideoSample {
+  return (
+    typeof source === 'object' &&
+    source !== null &&
+    'draw' in source &&
+    typeof source.draw === 'function'
+  );
+}
+
 /**
  * Draws the source crop rectangle mapped cleanly with cover-aspect fitting
  * so frames never stretch even when aspect lock is toggled off.
+ * Applies optional HD Clarity studio color/contrast pop strictly inside a save/restore block.
  */
 function drawCroppedRegion(
   ctx: CanvasRenderingContext2D,
@@ -198,6 +231,7 @@ function drawCroppedRegion(
   destY: number,
   destW: number,
   destH: number,
+  hdClarity = false,
 ): void {
   const sx = Math.max(0, crop.x * sourceWidth);
   const sy = Math.max(0, crop.y * sourceHeight);
@@ -222,7 +256,20 @@ function drawCroppedRegion(
     }
   }
 
-  ctx.drawImage(source, drawSx, drawSy, drawSw, drawSh, destX, destY, destW, destH);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  if (hdClarity && 'filter' in ctx) {
+    ctx.filter = HD_CLARITY_FILTER;
+  }
+
+  if (isDrawableVideoSample(source)) {
+    source.draw(ctx, drawSx, drawSy, drawSw, drawSh, destX, destY, destW, destH);
+  } else {
+    ctx.drawImage(source, drawSx, drawSy, drawSw, drawSh, destX, destY, destW, destH);
+  }
+
+  ctx.restore();
 }
 
 function getFontDeclaration(font: CaptionStyle['font'], sizePx: number): string {
@@ -297,6 +344,7 @@ export function renderReelFrame(params: RenderFrameParams): void {
     captionStyle,
     clipTimeSec,
     syncOffsetMs,
+    hdClarity = false,
     animState,
   } = params;
 
@@ -324,6 +372,7 @@ export function renderReelFrame(params: RenderFrameParams): void {
     rects.gameplay.y,
     rects.gameplay.w,
     rects.gameplay.h,
+    hdClarity,
   );
 
   // 2. Draw Facecam region (Split or Floating PiP rounded card)
@@ -352,6 +401,7 @@ export function renderReelFrame(params: RenderFrameParams): void {
         y,
         w,
         h,
+        hdClarity,
       );
       ctx.restore();
 
@@ -372,6 +422,7 @@ export function renderReelFrame(params: RenderFrameParams): void {
         rects.facecam.y,
         rects.facecam.w,
         rects.facecam.h,
+        hdClarity,
       );
     }
   }

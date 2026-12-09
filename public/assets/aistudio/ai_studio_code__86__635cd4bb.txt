@@ -1,0 +1,6 @@
+
+---
+
+### Quick Tip for Ultra-Crisp Uploads on Instagram Reels & YouTube Shorts
+* Pick **`1080p Full HD • 60fps`** for gaming clips (Free Fire / BGMI) or **`1440p 2K Ultra`** + **`HD Clarity & Color Pop`** if you want your Reel to stay razor-sharp even after Instagram/TikTok compresses it.
+* In the Export Completed modal, you'll now see the exact output info (e.g., `1080×1920 • 60fps • H.264 MP4 • 34.2 MB`) so you can immediately verify you got a true Full HD hardware-encoded MP4!

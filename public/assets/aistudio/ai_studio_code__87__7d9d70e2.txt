@@ -1,0 +1,22 @@
+Upgrade my video export and preview rendering to deliver TRUE Full HD (1080p) original-quality MP4 downloads (never blurry or downgraded to 720p)—WITHOUT breaking Cloudflare Workers AI captions, zero-delay audio sync, Delete Clip, aspect ratios (`9:16`, `4:5`, `1:1`, `3:4`, `16:9`), or the 8 AE caption animations:
+
+1. **True Hardware WebCodecs Full HD MP4 Exporter (`mediabunny`):**
+   - Install and use `mediabunny` (`Input`, `BlobSource`, `ALL_FORMATS`, `VideoSampleSink`, `Output`, `Mp4OutputFormat`, `BufferTarget`, `CanvasSource`, `AudioBufferSource`, `getFirstEncodableVideoCodec`, `getFirstEncodableAudioCodec`) inside `src/utils/videoExporter.ts`.
+   - Always render at true **Full HD 1080p** matching the active aspect ratio (`1080×1920` for 9:16, `1080×1350` for 4:5, `1080×1080` for 1:1, `1080×1440` for 3:4, `1920×1080` for 16:9) — NEVER silently downgrade mobile exports to 720p!
+   - Give the user 2 clean Full HD presets in the Export Modal:
+     - **`Full HD 1080p • 30fps (16 Mbps — Original Sharp)`** (Default)
+     - **`Full HD 1080p • 60fps (22 Mbps — Ultra Smooth Gaming)`**
+   - Encode frame-by-frame with hardware H.264 (`codec: 'avc'`, explicit `bitrate: 16_000_000` for 30fps / `22_000_000` for 60fps, `keyFrameInterval: 2`) and `fastStart: 'in-memory'` MP4 output for zero blurry compression, zero dropped frames, and instant gallery/Instagram/YouTube playback.
+   - Keep **original 48kHz Stereo audio** trimmed cleanly to `[trimStart, trimEnd]` and encoded at **`192 kbps` AAC** (`AudioBufferSource`) with 0ms audio-video sync drift.
+   - Always call `sample.close()` inside a `finally` block after drawing every frame onto the 1080p canvas so mobile memory never leaks.
+
+2. **Razor-Sharp Rendering & Optional "HD Clarity" Boost:**
+   - Set `ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';` on both the live preview canvas and the 1080p export canvas.
+   - Render all 8 AE captions in crisp vector precision scaled cleanly by `Math.min(exportW, exportH) / 540` so text looks razor-sharp at 1080p.
+   - Add an optional **"HD Clarity & Color Pop"** toggle in the Export Modal (and live preview) that applies a clean studio boost (`contrast(1.06) saturate(1.12) brightness(1.02)`) strictly to the video layers—never distorting caption colors.
+
+3. **High-Bitrate 1080p Fallback + Output Info Verification:**
+   - If WebCodecs is unsupported or throws on an older browser, automatically fall back to our single-`<video>` `MediaRecorder` at full **1080p** with `videoBitsPerSecond: 18_000_000`, `audioBitsPerSecond: 192_000`, preferring `video/mp4;codecs=avc1.64002a,mp4a.40.2` → `video/webm;codecs=vp9,opus`.
+   - In the Export Completed modal, show the exact downloaded file stats (`1080×1920 • 60fps • H.264 MP4 • XX.X MB`) plus a working preview player and 1-click `.mp4` download button.
+
+Verify zero TypeScript errors and clean Cloudflare Workers build.
