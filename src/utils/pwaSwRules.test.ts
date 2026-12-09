@@ -67,6 +67,14 @@ test('Service Worker guard strictly skips POST, /api/, blob:, data:, cross-origi
   assert.equal(
     shouldServiceWorkerHandleRequest({
       method: 'GET',
+      url: `${ORIGIN}/videos/bg-desktop.mp4`,
+      selfOrigin: ORIGIN,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldServiceWorkerHandleRequest({
+      method: 'GET',
       url: `${ORIGIN}/assets/demo.mp4`,
       selfOrigin: ORIGIN,
       hasRangeHeader: true,
@@ -101,13 +109,15 @@ test('Service Worker guard strictly skips POST, /api/, blob:, data:, cross-origi
   );
 });
 
-test('public/manifest.webmanifest and public/sw.js exist and satisfy PWABuilder specs', () => {
+test('public/manifest.webmanifest, public/sw.js, and silent background videos exist and satisfy specs', () => {
   const manifestPath = path.resolve(process.cwd(), 'public/manifest.webmanifest');
   const swPath = path.resolve(process.cwd(), 'public/sw.js');
   const icon192Path = path.resolve(process.cwd(), 'public/icons/icon-192.png');
   const icon512Path = path.resolve(process.cwd(), 'public/icons/icon-512.png');
   const mobileShotPath = path.resolve(process.cwd(), 'public/screenshots/mobile-preview.png');
   const desktopShotPath = path.resolve(process.cwd(), 'public/screenshots/desktop-preview.png');
+  const mobileBgPath = path.resolve(process.cwd(), 'public/videos/bg-mobile.mp4');
+  const desktopBgPath = path.resolve(process.cwd(), 'public/videos/bg-desktop.mp4');
 
   assert.ok(fs.existsSync(manifestPath));
   assert.ok(fs.existsSync(swPath));
@@ -115,6 +125,8 @@ test('public/manifest.webmanifest and public/sw.js exist and satisfy PWABuilder 
   assert.ok(fs.existsSync(icon512Path));
   assert.ok(fs.existsSync(mobileShotPath));
   assert.ok(fs.existsSync(desktopShotPath));
+  assert.ok(fs.existsSync(mobileBgPath));
+  assert.ok(fs.existsSync(desktopBgPath));
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
     id?: string;

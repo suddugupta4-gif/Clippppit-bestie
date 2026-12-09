@@ -111,11 +111,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // CRITICAL: Never intercept API calls, model/WASM proxies, or media byte-range requests
+  // CRITICAL: Never intercept API calls, model/WASM proxies, background videos, or byte-range requests
   if (
     url.pathname.includes('/api/') ||
     url.pathname.startsWith('/hf/') ||
     url.pathname.startsWith('/ort-cdn/') ||
+    url.pathname.startsWith('/videos/') ||
     request.headers.has('range')
   ) {
     return;

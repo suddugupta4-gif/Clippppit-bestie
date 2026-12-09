@@ -34,6 +34,7 @@ export function shouldServiceWorkerHandleRequest(input: SwFilterInput): boolean 
     parsed.pathname.includes('/api/') ||
     parsed.pathname.startsWith('/hf/') ||
     parsed.pathname.startsWith('/ort-cdn/') ||
+    parsed.pathname.startsWith('/videos/') ||
     parsed.pathname === '/sw.js' ||
     Boolean(input.hasRangeHeader)
   ) {

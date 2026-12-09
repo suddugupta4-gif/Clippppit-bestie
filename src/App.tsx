@@ -78,6 +78,7 @@ import {
 } from './utils/videoExporter';
 import { Crop, Edit3, Palette, Wand2 } from 'lucide-react';
 import { StudioHeader } from './components/StudioHeader';
+import { HeroBackgroundVideo } from './components/HeroBackgroundVideo';
 import { LandingDropzone } from './components/LandingDropzone';
 import { ClipCutScreen } from './components/ClipCutScreen';
 import { SourceCropper } from './components/SourceCropper';
@@ -2607,12 +2608,15 @@ export default function App() {
       />
 
       {stage === 'landing' || !videoMeta ? (
-        <LandingDropzone
-          onFileSelected={handleFileSelected}
-          onLoadDemo={() => handleLoadDemo('cut')}
-          uploadError={uploadError}
-          isLoadingClip={isLoadingClip}
-        />
+        <>
+          <HeroBackgroundVideo />
+          <LandingDropzone
+            onFileSelected={handleFileSelected}
+            onLoadDemo={() => handleLoadDemo('cut')}
+            uploadError={uploadError}
+            isLoadingClip={isLoadingClip}
+          />
+        </>
       ) : stage === 'cut' ? (
         <ClipCutScreen
           videoSlotRef={cutVideoSlotRef}

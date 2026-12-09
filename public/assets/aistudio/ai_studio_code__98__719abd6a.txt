@@ -1,0 +1,25 @@
+Take the two attached videos (the 9:16 vertical video for mobile and the 16:9 widescreen video for desktop PC) and add them as the full-bleed animated background for my Upload / Landing screen (`stage === 'upload'`)—WITHOUT breaking Cloudflare Workers AI `/api/transcribe`, single `<video>` playback, 1080p export, PWA, or `/.well-known/assetlinks.json`:
+
+1. **Save Both Video Files into `public/videos/`:**
+   - Place the **9:16 vertical video** at `public/videos/bg-mobile.mp4`
+   - Place the **16:9 widescreen video** at `public/videos/bg-desktop.mp4`
+   *(If this environment cannot write binary MP4 attachments directly into `public/videos/`, create `public/videos/.gitkeep`, wire the exact paths `/videos/bg-mobile.mp4` and `/videos/bg-desktop.mp4`, and tell me clearly if I need to drop those 2 files into `public/videos/`.)*
+
+2. **Add `<HeroBackgroundVideo />` (Mounted ONLY on `stage === 'upload'`):**
+   - **Zero-Lag / Hardware Decoder Safety:** Render `<HeroBackgroundVideo />` ONLY while `stage === 'upload'`. The instant the user selects a clip and moves to `stage === 'cut'` or `stage === 'dashboard'`, completely UNMOUNT it so 100% of Android's video decoder & RAM stay free for editing and 1080p export!
+   - Use `window.matchMedia('(min-width: 768px)')` to conditionally mount **ONLY ONE** `<video>` tag at a time:
+     - Mobile (`< 768px`): `src="/videos/bg-mobile.mp4"` (9:16)
+     - Desktop PC (`>= 768px`): `src="/videos/bg-desktop.mp4"` (16:9)
+   - Set `autoPlay`, `loop`, `muted`, `playsInline`, `preload="auto"`, `aria-hidden="true"`, and `className="fixed inset-0 w-full h-full object-cover pointer-events-none z-0"`.
+   - Call `video.play().catch(() => {})` on load and gracefully hide on error so it cleanly falls back to the `#09090B` dark studio backdrop if a video fails to load.
+
+3. **Premium Dark Glass Overlay & Readability:**
+   - Place a sleek dark gradient scrim over the video (`fixed inset-0 z-0 pointer-events-none bg-gradient-to-b from-[#09090B]/70 via-[#09090B]/55 to-[#09090B]/90 backdrop-blur-[1px]`).
+   - Keep the hero heading and Upload Dropzone card crisp at `relative z-10` with translucent glass styling (`bg-zinc-950/70 backdrop-blur-xl border border-white/15`) so every word and button stays 100% readable over the animation.
+   - Add a subtle bottom-right **Pause / Play BG** icon toggle and respect `prefers-reduced-motion: reduce`.
+
+4. **Cloudflare Worker & Service Worker Compatibility:**
+   - Ensure `src/worker.ts` serves `/videos/*` directly through `env.ASSETS.fetch(request)` (never falling back to `index.html`).
+   - Ensure `public/sw.js` immediately returns (`return;`) without intercepting `/videos/*` so MP4 streaming and Range requests play smoothly on Android and PC.
+
+Verify zero TypeScript errors so I can push straight to GitHub.

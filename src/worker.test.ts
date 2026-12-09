@@ -199,6 +199,15 @@ test('Worker serves /manifest.webmanifest, /sw.js, /icons/*, and /.well-known/* 
           headers: { 'Content-Type': 'image/png' },
         });
       }
+      if (pathname === '/videos/bg-desktop.mp4') {
+        return new Response(new Uint8Array([0, 0, 0, 24]), {
+          status: 206,
+          headers: {
+            'Content-Type': 'video/mp4',
+            'Accept-Ranges': 'bytes',
+          },
+        });
+      }
       if (pathname === '/.well-known/assetlinks.json') {
         return new Response('[{"relation":["delegate_permission/common.handle_all_urls"]}]', {
           status: 200,
@@ -241,6 +250,14 @@ test('Worker serves /manifest.webmanifest, /sw.js, /icons/*, and /.well-known/* 
   );
   assert.equal(screenshotRes.status, 200);
   assert.equal(screenshotRes.headers.get('content-type'), 'image/png');
+
+  const videoRes = await worker.fetch(
+    new Request('https://clipcraft.workers.dev/videos/bg-desktop.mp4'),
+    { ASSETS: mockAssets },
+  );
+  assert.equal(videoRes.status, 206);
+  assert.equal(videoRes.headers.get('content-type'), 'video/mp4');
+  assert.equal(videoRes.headers.get('accept-ranges'), 'bytes');
 
   const wellKnownRes = await worker.fetch(
     new Request('https://clipcraft.workers.dev/.well-known/assetlinks.json'),

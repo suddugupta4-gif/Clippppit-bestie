@@ -17,6 +17,7 @@
       "/sw.js",
       "/icons/*",
       "/screenshots/*",
+      "/videos/*",
       "/.well-known/*"
     ]
   }

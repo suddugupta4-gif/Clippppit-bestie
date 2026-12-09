@@ -796,6 +796,8 @@ async function handlePwaStaticAsset(
     headers.set('Cache-Control', 'public, max-age=3600');
   } else if (url.pathname.endsWith('.png')) {
     headers.set('Content-Type', 'image/png');
+  } else if (url.pathname.endsWith('.mp4')) {
+    headers.set('Content-Type', 'video/mp4');
   } else if (url.pathname.endsWith('.svg')) {
     headers.set('Content-Type', 'image/svg+xml; charset=utf-8');
   } else if (
@@ -864,6 +866,7 @@ export default {
       url.pathname === '/sw.js' ||
       url.pathname.startsWith('/icons/') ||
       url.pathname.startsWith('/screenshots/') ||
+      url.pathname.startsWith('/videos/') ||
       url.pathname.startsWith('/.well-known/')
     ) {
       return handlePwaStaticAsset(request, url, env);

@@ -47,7 +47,7 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
   );
 
   return (
-    <main className="safe-area-bottom safe-area-x relative flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-12">
+    <main className="safe-area-bottom safe-area-x relative z-10 flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-12">
       {/* Subtle restrained ambient backdrop glow */}
       <div
         aria-hidden="true"
@@ -94,7 +94,7 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
               : 'bg-gradient-to-r from-white/15 via-cyan-500/35 to-violet-500/35 hover:from-cyan-400/60 hover:via-violet-400/60 hover:to-cyan-400/60'
           }`}
         >
-          <div className="flex flex-col items-center rounded-[15px] bg-zinc-950/95 px-8 py-12 text-center backdrop-blur-xl">
+          <div className="flex flex-col items-center rounded-[15px] border border-white/15 bg-zinc-950/70 px-8 py-12 text-center shadow-2xl backdrop-blur-xl">
             <div className="mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-zinc-900 text-cyan-400 transition-transform duration-200 group-hover:scale-105">
               {isLoadingClip ? (
                 <Loader2 className="h-6 w-6 animate-spin text-cyan-400" />
