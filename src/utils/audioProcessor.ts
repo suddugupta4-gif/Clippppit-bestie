@@ -1,9 +1,13 @@
+import { ALL_FORMATS, AudioBufferSink, BlobSource, Input } from 'mediabunny';
 import type { VocalFocusOptions, WordToken } from '../types/studio';
 
 export const WHISPER_SAMPLE_RATE = 16000;
 export const RMS_WINDOW_MS = 20;
+export const VOCAL_BAND_RMS_WINDOW_MS = 10;
 export const VOCAL_ONSET_RMS_WINDOW_MS = 15;
 export const VOCAL_ONSET_SEARCH_RADIUS_MS = 120;
+export const CLOUD_WAV_MAX_CHUNK_SEC = 28;
+export const CLOUD_WAV_MIN_CHUNK_SEC = 16;
 export const MOBILE_MAX_CLIP_SEC = 90;
 export const WHISPER_WINDOW_SEC = 15.0;
 export const WHISPER_STEP_SEC = 13.5;
@@ -145,6 +149,7 @@ export interface SpeechSegment {
 export interface ProcessedAudioResult {
   samples16k: Float32Array<ArrayBuffer>;
   rmsEnvelope: Float32Array<ArrayBuffer>;
+  vocalRms10ms?: Float32Array<ArrayBuffer>;
   durationSec: number;
   windowMs: number;
   /** AudioBuffer of the cleaned audio at 16kHz (useful for optional Cleaned Vocal Audio export) */
@@ -188,6 +193,98 @@ export function computeRmsEnvelope(
     rms[f] = Math.sqrt(sumSq / count);
   }
   return rms;
+}
+
+interface BiquadCoeffs {
+  b0: number;
+  b1: number;
+  b2: number;
+  a1: number;
+  a2: number;
+}
+
+function makeBiquadCoeffs(
+  type: 'highpass' | 'lowpass',
+  freqHz: number,
+  sampleRate: number,
+  q = Math.SQRT1_2,
+): BiquadCoeffs {
+  const clampedFreq = Math.max(20, Math.min(sampleRate * 0.45, freqHz));
+  const w0 = (2 * Math.PI * clampedFreq) / sampleRate;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const alpha = sinW0 / (2 * q);
+
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  const a0 = 1 + alpha;
+  const a1 = -2 * cosW0;
+  const a2 = 1 - alpha;
+
+  if (type === 'highpass') {
+    b0 = (1 + cosW0) / 2;
+    b1 = -(1 + cosW0);
+    b2 = (1 + cosW0) / 2;
+  } else {
+    b0 = (1 - cosW0) / 2;
+    b1 = 1 - cosW0;
+    b2 = (1 - cosW0) / 2;
+  }
+
+  return {
+    b0: b0 / a0,
+    b1: b1 / a0,
+    b2: b2 / a0,
+    a1: a1 / a0,
+    a2: a2 / a0,
+  };
+}
+
+function runBiquadInPlace(buf: Float32Array, c: BiquadCoeffs): void {
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const x0 = buf[i];
+    const y0 = c.b0 * x0 + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+    x2 = x1;
+    x1 = x0;
+    y2 = y1;
+    y1 = y0;
+    buf[i] = y0;
+  }
+}
+
+/**
+ * Applies a clean 300Hz–3000Hz vocal-bandpass filter (Butterworth 2nd-order HPF @ 300Hz
+ * + 2nd-order LPF @ 3000Hz) to isolate human speech fundamentals & clarity formants
+ * away from sub-bass explosions/kick drums and high-frequency hiss.
+ */
+export function applyVocalBandpassFilter(
+  samples: Float32Array,
+  sampleRate = WHISPER_SAMPLE_RATE,
+): Float32Array<ArrayBuffer> {
+  const out = new Float32Array(new ArrayBuffer(samples.length * 4));
+  out.set(samples);
+  if (out.length === 0) return out;
+  runBiquadInPlace(out, makeBiquadCoeffs('highpass', 300, sampleRate));
+  runBiquadInPlace(out, makeBiquadCoeffs('lowpass', 3000, sampleRate));
+  return out;
+}
+
+/**
+ * Computes a crisp 10ms vocal-band (300Hz–3000Hz) RMS energy curve for ultra-tight
+ * speech onset/offset detection and silence valley splitting.
+ */
+export function computeVocalBandRmsEnvelope(
+  samples: Float32Array,
+  sampleRate = WHISPER_SAMPLE_RATE,
+  windowMs = VOCAL_BAND_RMS_WINDOW_MS,
+): Float32Array<ArrayBuffer> {
+  const filtered = applyVocalBandpassFilter(samples, sampleRate);
+  return computeRmsEnvelope(filtered, sampleRate, windowMs);
 }
 
 /**
@@ -535,8 +632,8 @@ export function alignWordsToSegmentEnergy(
           voicedStart = trimmedStart;
           voicedEnd = trimmedEnd;
 
-          // Detect internal mini-pauses (>= 120ms = 6 frames below 18% local peak)
-          const minDipFrames = Math.max(2, Math.round(120 / windowMs));
+          // Detect internal mini-pauses (>= 90ms below 18% local vocal peak)
+          const minDipFrames = Math.max(2, Math.round(90 / windowMs));
           const dipThreshold = Math.max(0.008, localPeak * 0.18);
           let islandStart = firstVoiced;
           let dipStart = -1;
@@ -1321,12 +1418,72 @@ async function resampleMonoSliceToExact16k(
   return exact;
 }
 
+export interface TimestampedAudioBufferLike {
+  sampleRate: number;
+  length: number;
+  numberOfChannels: number;
+  getChannelData: (channel: number) => Float32Array;
+}
+
+export interface TimestampedAudioChunk {
+  buffer: TimestampedAudioBufferLike;
+  timestamp: number;
+}
+
 /**
- * Guaranteed Exact 16,000 Hz Mono Trimmed Audio Extraction:
- * 1. Never trusts that `AudioContext({ sampleRate: 16000 })` honored 16kHz (Android Chrome often decodes at 48kHz).
- * 2. Slices strictly `[trimStart -> trimEnd]`, downmixes to mono, and immediately closes AudioContext & nullifies raw buffers.
- * 3. Whenever `decodedBuffer.sampleRate !== 16000`, resamples via `new OfflineAudioContext(1, Math.round(sliceDuration * 16000), 16000)`
- *    so the final Float32Array is GUARANTEED exact 16,000 Hz with length `Math.round(cutDuration * 16000)`.
+ * Places decoded audio packets from `mediabunny` AudioBufferSink into a contiguous
+ * mono sample buffer anchored strictly to each packet's exact MP4 PTS (`wrapped.timestamp`),
+ * eliminating MP4/AAC encoder priming and B-frame delay drift relative to video frames.
+ */
+export function assembleTimestampedChunksToMono(
+  chunks: TimestampedAudioChunk[],
+  trimStart: number,
+  trimEnd: number,
+): { monoAtSr: Float32Array<ArrayBuffer>; sampleRate: number; cutDuration: number } {
+  const safeStart = Math.max(0, trimStart);
+  const safeEnd = Math.max(safeStart + 0.1, trimEnd);
+  const cutDuration = safeEnd - safeStart;
+  const sourceSampleRate = Math.max(
+    8000,
+    chunks[0]?.buffer?.sampleRate || WHISPER_SAMPLE_RATE,
+  );
+  const outLen = Math.max(1, Math.round(cutDuration * sourceSampleRate));
+  const monoAtSr = new Float32Array(new ArrayBuffer(outLen * 4));
+
+  for (const chunk of chunks) {
+    const buf = chunk.buffer;
+    const chCount = Math.max(1, buf.numberOfChannels);
+    const packetStartSample = Math.round(
+      (chunk.timestamp - safeStart) * sourceSampleRate,
+    );
+    const len = buf.length;
+    const channels: Float32Array[] = [];
+    for (let ch = 0; ch < chCount; ch++) {
+      channels.push(buf.getChannelData(ch));
+    }
+
+    const iStart = Math.max(0, -packetStartSample);
+    const iEnd = Math.min(len, outLen - packetStartSample);
+    for (let i = iStart; i < iEnd; i++) {
+      let sum = 0;
+      for (let ch = 0; ch < chCount; ch++) {
+        sum += channels[ch][i];
+      }
+      monoAtSr[packetStartSample + i] = sum / chCount;
+    }
+  }
+
+  return { monoAtSr, sampleRate: sourceSampleRate, cutDuration };
+}
+
+/**
+ * Guaranteed Exact 16,000 Hz Mono Trimmed Audio Extraction (Zero MP4 A/V Drift):
+ * 1. FIRST extracts `[trimStart, trimEnd]` via `mediabunny` (`Input` + `BlobSource` + `AudioBufferSink`),
+ *    placing every decoded packet at its exact container PTS (`wrapped.timestamp - trimStart`) so
+ *    MP4/AAC priming/edit-list offset matches video frames to the exact millisecond.
+ * 2. Falls back to `AudioContext.decodeAudioData()` only if `AudioBufferSink` throws or the track
+ *    cannot be demuxed directly.
+ * 3. Resamples cleanly to exact `16,000 Hz` mono with length `Math.round(cutDuration * 16000)`.
  */
 export async function extractTrimmedMono16k(
   source: File | Blob | string,
@@ -1334,6 +1491,79 @@ export async function extractTrimmedMono16k(
   trimEnd: number,
   fallbackUrl?: string | null,
 ): Promise<{ mono16k: Float32Array<ArrayBuffer>; durationSec: number }> {
+  let blobSourceForDemux: Blob | null = null;
+  if (source instanceof Blob) {
+    blobSourceForDemux = source;
+  } else if (typeof source === 'string') {
+    const bytes = await readSourceBytesWithFallback(source, fallbackUrl);
+    blobSourceForDemux = new Blob([bytes], { type: 'video/mp4' });
+  }
+
+  if (blobSourceForDemux) {
+    let demuxInput: Input | null = null;
+    try {
+      demuxInput = new Input({
+        source: new BlobSource(blobSourceForDemux),
+        formats: ALL_FORMATS,
+      });
+      const audioTrack = await demuxInput.getPrimaryAudioTrack();
+      if (audioTrack) {
+        const canDecode =
+          typeof audioTrack.canDecode === 'function'
+            ? await audioTrack.canDecode()
+            : true;
+        if (canDecode) {
+          const trackDur = await audioTrack.computeDuration().catch(() => trimEnd);
+          const safeStart = Math.max(0, Math.min(trimStart, Math.max(0.1, trackDur)));
+          const safeEnd = Math.max(
+            safeStart + 0.1,
+            trackDur > 0.15 ? Math.min(trimEnd, trackDur) : trimEnd,
+          );
+          const chunks: TimestampedAudioChunk[] = [];
+          const audioSink = new AudioBufferSink(audioTrack);
+          for await (const wrapped of audioSink.buffers(
+            Math.max(0, safeStart - 0.15),
+            safeEnd + 0.1,
+          )) {
+            chunks.push({
+              buffer: wrapped.buffer,
+              timestamp: wrapped.timestamp,
+            });
+          }
+
+          if (chunks.length > 0) {
+            const { monoAtSr, sampleRate, cutDuration } =
+              assembleTimestampedChunksToMono(chunks, safeStart, safeEnd);
+            const expectedLength16k = Math.max(
+              1,
+              Math.round(cutDuration * WHISPER_SAMPLE_RATE),
+            );
+            const mono16k = await resampleMonoSliceToExact16k(
+              monoAtSr,
+              sampleRate,
+              expectedLength16k,
+            );
+            return {
+              mono16k,
+              durationSec: mono16k.length / WHISPER_SAMPLE_RATE,
+            };
+          }
+        }
+      }
+    } catch (err) {
+      if (isNotReadableFileError(err)) {
+        // Retry with fallbackUrl below if possible
+      }
+      // Fall back to AudioContext.decodeAudioData() below
+    } finally {
+      try {
+        demuxInput?.dispose();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   let rawBytes: ArrayBuffer | null = await readSourceBytesWithFallback(
     source,
     fallbackUrl,
@@ -1411,6 +1641,8 @@ export async function extractTrimmedMono16k(
     durationSec: mono16k.length / WHISPER_SAMPLE_RATE,
   };
 }
+
+export const extractTrimmedAudio = extractTrimmedMono16k;
 
 /**
  * Background-safe audio decode wrapper with timeout protection so slow or
@@ -1493,6 +1725,11 @@ export async function runVocalFocusDspOnMono16k(
       WHISPER_SAMPLE_RATE,
       RMS_WINDOW_MS,
     );
+    const vocalRms10ms = computeVocalBandRmsEnvelope(
+      normalized,
+      WHISPER_SAMPLE_RATE,
+      VOCAL_BAND_RMS_WINDOW_MS,
+    );
 
     if (createCleanedAudioBuffer) {
       cleanedBuffer = offline.createBuffer(
@@ -1506,6 +1743,7 @@ export async function runVocalFocusDspOnMono16k(
     return {
       samples16k: normalized,
       rmsEnvelope,
+      vocalRms10ms,
       durationSec: clipDuration,
       windowMs: RMS_WINDOW_MS,
       cleanedBuffer,
@@ -1519,10 +1757,16 @@ export async function runVocalFocusDspOnMono16k(
     WHISPER_SAMPLE_RATE,
     RMS_WINDOW_MS,
   );
+  const vocalRms10ms = computeVocalBandRmsEnvelope(
+    normalized,
+    WHISPER_SAMPLE_RATE,
+    VOCAL_BAND_RMS_WINDOW_MS,
+  );
 
   return {
     samples16k: normalized,
     rmsEnvelope,
+    vocalRms10ms,
     durationSec: clipDuration,
     windowMs: RMS_WINDOW_MS,
     cleanedBuffer: null,
@@ -1817,21 +2061,208 @@ export interface CloudTranscriptSegment {
   }>;
 }
 
+export interface CloudWavChunk {
+  index: number;
+  total: number;
+  startSample: number;
+  endSample: number;
+  chunkStartSec: number;
+  chunkDurationSec: number;
+  samples16k: Float32Array<ArrayBuffer>;
+}
+
+/**
+ * Slices clips longer than `maxChunkSec` (28s) cleanly into `<= 28s` 16kHz WAV slices
+ * at the quietest 10ms vocal-band (300Hz–3000Hz) valley so Cloudflare ASR stays fast
+ * and zero-drift. Every returned word can then add exact `chunkStartSec = startSample / 16000`.
+ */
+export function buildCloudWavChunks(
+  samples16k: Float32Array,
+  vocalRms10ms: Float32Array | null | undefined,
+  durationSec: number,
+  maxChunkSec = CLOUD_WAV_MAX_CHUNK_SEC,
+  minChunkSec = CLOUD_WAV_MIN_CHUNK_SEC,
+  rmsWindowMs = VOCAL_BAND_RMS_WINDOW_MS,
+): CloudWavChunk[] {
+  const totalSamples = samples16k.length;
+  const maxSamples = Math.max(WHISPER_SAMPLE_RATE, Math.round(maxChunkSec * WHISPER_SAMPLE_RATE));
+  if (totalSamples <= maxSamples || durationSec <= maxChunkSec) {
+    const copy = new Float32Array(new ArrayBuffer(totalSamples * 4));
+    copy.set(samples16k);
+    return [
+      {
+        index: 0,
+        total: 1,
+        startSample: 0,
+        endSample: totalSamples,
+        chunkStartSec: 0,
+        chunkDurationSec: totalSamples / WHISPER_SAMPLE_RATE,
+        samples16k: copy,
+      },
+    ];
+  }
+
+  const envelope =
+    vocalRms10ms && vocalRms10ms.length > 0
+      ? vocalRms10ms
+      : computeVocalBandRmsEnvelope(samples16k, WHISPER_SAMPLE_RATE, rmsWindowMs);
+  const windowSec = rmsWindowMs / 1000;
+  const minSamples = Math.max(
+    WHISPER_SAMPLE_RATE,
+    Math.min(maxSamples - WHISPER_SAMPLE_RATE, Math.round(minChunkSec * WHISPER_SAMPLE_RATE)),
+  );
+  const frameSamples = Math.max(1, Math.round(windowSec * WHISPER_SAMPLE_RATE));
+
+  const ranges: Array<{ startSample: number; endSample: number }> = [];
+  let cursorSample = 0;
+
+  while (cursorSample < totalSamples) {
+    const remaining = totalSamples - cursorSample;
+    if (remaining <= maxSamples) {
+      ranges.push({ startSample: cursorSample, endSample: totalSamples });
+      break;
+    }
+
+    const searchFromFrame = Math.min(
+      envelope.length - 1,
+      Math.floor((cursorSample + minSamples) / frameSamples),
+    );
+    const searchToFrame = Math.min(
+      envelope.length - 1,
+      Math.floor((cursorSample + maxSamples) / frameSamples),
+    );
+
+    let bestFrame = searchToFrame;
+    let lowestEnergy = Infinity;
+
+    for (let f = searchFromFrame; f <= searchToFrame; f++) {
+      let sum = 0;
+      let count = 0;
+      for (
+        let k = Math.max(searchFromFrame, f - 4);
+        k <= Math.min(searchToFrame, f + 4);
+        k++
+      ) {
+        sum += envelope[k];
+        count++;
+      }
+      const avg = sum / Math.max(1, count);
+      if (avg < lowestEnergy) {
+        lowestEnergy = avg;
+        bestFrame = f;
+      }
+    }
+
+    let splitSample = Math.min(
+      cursorSample + maxSamples,
+      Math.max(cursorSample + minSamples, bestFrame * frameSamples),
+    );
+    if (totalSamples - splitSample < WHISPER_SAMPLE_RATE * 2) {
+      splitSample = totalSamples;
+    }
+    ranges.push({ startSample: cursorSample, endSample: splitSample });
+    cursorSample = splitSample;
+  }
+
+  return ranges.map((r, index) => {
+    const sliceLen = Math.max(1, r.endSample - r.startSample);
+    const slice = new Float32Array(new ArrayBuffer(sliceLen * 4));
+    slice.set(samples16k.subarray(r.startSample, r.endSample));
+    return {
+      index,
+      total: ranges.length,
+      startSample: r.startSample,
+      endSample: r.endSample,
+      chunkStartSec: r.startSample / WHISPER_SAMPLE_RATE,
+      chunkDurationSec: sliceLen / WHISPER_SAMPLE_RATE,
+      samples16k: slice,
+    };
+  });
+}
+
+export interface MediaClockInput {
+  mediaTime: number;
+  perfTime: number;
+  nowPerf: number;
+  playbackRate: number;
+  isPlaying: boolean;
+  rawCurrentTime: number;
+  lastRawTime: number;
+  maxLeadSec?: number;
+}
+
+/**
+ * 60fps Sub-Frame Interpolated Media Clock:
+ * Anchors to exact `<video>.currentTime` whenever the browser advances or seeks it,
+ * and smoothly interpolates between ~250ms HTMLVideoElement timeupdate ticks using
+ * `performance.now() * playbackRate` (clamped at +0.30s so captions never race ahead on stalls).
+ */
+export function computeInterpolatedMediaTime(input: MediaClockInput): {
+  preciseVideoTime: number;
+  nextMediaTime: number;
+  nextPerfTime: number;
+  nextLastRawTime: number;
+} {
+  const {
+    mediaTime,
+    perfTime,
+    nowPerf,
+    playbackRate,
+    isPlaying,
+    rawCurrentTime,
+    lastRawTime,
+    maxLeadSec = 0.3,
+  } = input;
+  const safeRaw = Number.isFinite(rawCurrentTime) ? Math.max(0, rawCurrentTime) : 0;
+  const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+
+  if (!isPlaying) {
+    return {
+      preciseVideoTime: safeRaw,
+      nextMediaTime: safeRaw,
+      nextPerfTime: nowPerf,
+      nextLastRawTime: safeRaw,
+    };
+  }
+
+  if (Math.abs(safeRaw - lastRawTime) > 0.0005 || perfTime <= 0) {
+    return {
+      preciseVideoTime: safeRaw,
+      nextMediaTime: safeRaw,
+      nextPerfTime: nowPerf,
+      nextLastRawTime: safeRaw,
+    };
+  }
+
+  const elapsedSec = Math.max(0, ((nowPerf - perfTime) / 1000) * rate);
+  const clampedLead = Math.min(elapsedSec, maxLeadSec);
+  return {
+    preciseVideoTime: mediaTime + clampedLead,
+    nextMediaTime: mediaTime,
+    nextPerfTime: perfTime,
+    nextLastRawTime: lastRawTime,
+  };
+}
+
 /**
  * Aligns proofread Cloudflare Whisper Stage-2 segments into millisecond-accurate
- * WordTokens using a 15ms Vocal-Peak Forced Aligner (minimum 110ms/word when space
- * permits) + ±120ms vocal-onset micro-snap, propagating `avgLogProb` for Confidence Spotter.
+ * WordTokens by:
+ * 1. Clamping `seg.end = Math.min(seg.end, nextSeg.start - 0.02)` so early/trailing
+ *    sentence bleed never leaks into the next line.
+ * 2. Shrinking `[seg.start, seg.end]` tightly inward onto the 10ms 300Hz–3000Hz
+ *    vocal-band RMS energy bounds + anchoring words to >= 90ms vocal energy dips.
+ * 3. Snapping starts gently to local vocal energy onsets and propagating `avgLogProb`.
  */
 export function alignCloudWhisperSegmentsToWords(
   segments: CloudTranscriptSegment[],
   audio16k: Float32Array,
   clipDuration: number,
-  windowMs = VOCAL_ONSET_RMS_WINDOW_MS,
+  windowMs = VOCAL_BAND_RMS_WINDOW_MS,
 ): WordToken[] {
   if (!segments.length) return [];
   const safeDur = Math.max(0.2, clipDuration);
-  const rms15 = audio16k.length
-    ? computeRmsEnvelope(audio16k, WHISPER_SAMPLE_RATE, windowMs)
+  const rmsVocal = audio16k.length
+    ? computeVocalBandRmsEnvelope(audio16k, WHISPER_SAMPLE_RATE, windowMs)
     : new Float32Array(Math.max(4, Math.ceil((safeDur * 1000) / windowMs))).fill(0.5);
 
   const rawTokens: WordToken[] = [];
@@ -1840,11 +2271,22 @@ export function alignCloudWhisperSegmentsToWords(
     const cleanText = seg.text.trim();
     if (!cleanText) continue;
 
+    const segStart = Math.max(0, seg.start);
+    const nextSegStart =
+      sIdx + 1 < segments.length
+        ? Math.max(segStart + 0.14, segments[sIdx + 1].start - 0.02)
+        : safeDur;
+    const clampedSegEnd = Math.min(
+      safeDur,
+      Math.max(segStart + 0.12, seg.end),
+      nextSegStart,
+    );
+
     const segWords = alignWordsToSegmentEnergy(
       cleanText,
-      Math.max(0, seg.start),
-      Math.min(safeDur, Math.max(seg.start + 0.12, seg.end)),
-      rms15,
+      segStart,
+      clampedSegEnd,
+      rmsVocal,
       windowMs,
       `cf-s${sIdx}`,
     );
@@ -1859,7 +2301,7 @@ export function alignCloudWhisperSegmentsToWords(
 
   if (!rawTokens.length) return [];
   return audio16k.length
-    ? snapWordsToVocalOnsetsMicro(rawTokens, audio16k, safeDur, windowMs)
+    ? snapWordsToVocalOnsetsMicro(rawTokens, audio16k, safeDur, VOCAL_ONSET_RMS_WINDOW_MS)
     : enforceMonotonicTimestamps(rawTokens, safeDur);
 }
 

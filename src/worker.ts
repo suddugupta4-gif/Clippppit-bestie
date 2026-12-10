@@ -367,6 +367,194 @@ export function extractJsonSegments(
   }
 }
 
+export interface IndexedProofreadToken {
+  i: number;
+  w: string;
+}
+
+export function extractJsonIndexedTokens(
+  rawResponse: string,
+): IndexedProofreadToken[] | null {
+  if (!rawResponse || typeof rawResponse !== 'string') return null;
+  let cleaned = rawResponse.trim();
+
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    cleaned = fenceMatch[1].trim();
+  }
+
+  const objStart = cleaned.indexOf('{');
+  const objEnd = cleaned.lastIndexOf('}');
+  const arrStart = cleaned.indexOf('[');
+  const arrEnd = cleaned.lastIndexOf(']');
+
+  if (objStart !== -1 && objEnd > objStart) {
+    cleaned = cleaned.slice(objStart, objEnd + 1);
+  } else if (arrStart !== -1 && arrEnd > arrStart) {
+    cleaned = cleaned.slice(arrStart, arrEnd + 1);
+  }
+
+  try {
+    const parsed = JSON.parse(cleaned) as {
+      tokens?: Array<{ i?: unknown; w?: unknown }>;
+    };
+    const list = Array.isArray(parsed)
+      ? (parsed as Array<{ i?: unknown; w?: unknown }>)
+      : Array.isArray(parsed?.tokens)
+        ? parsed.tokens
+        : null;
+    if (!list) return null;
+
+    return list
+      .filter((item) => item && typeof item.i === 'number')
+      .map((item) => ({
+        i: Number(item.i),
+        w: typeof item.w === 'string' ? item.w.trim() : '',
+      }));
+  } catch {
+    return null;
+  }
+}
+
+export function buildIndexedWordProofreaderPrompts(
+  indexedWords: IndexedProofreadToken[],
+  languageMode: WorkerLanguageMode,
+  customTerms: string,
+): { system: string; user: string } {
+  const modeRule =
+    languageMode === 'hinglish'
+      ? [
+          'LANGUAGE MODE: HINGLISH (Romanized Hindi + English).',
+          '- Convert EVERY Devanagari Hindi word into crisp, natural viral Reel Romanized Hinglish (e.g., "भाई" -> "Bhai", "क्लच" -> "clutch").',
+          '- Keep English words natural and accurate.',
+          '- ZERO Devanagari Unicode characters may remain in any token.',
+        ].join('\n')
+      : languageMode === 'english'
+        ? [
+            'LANGUAGE MODE: ENGLISH.',
+            '- Output crisp English spelling, natural capitalization, and punctuation.',
+          ].join('\n')
+        : [
+            'LANGUAGE MODE: HINDI (हिन्दी + English Gaming Terms).',
+            '- Output clean Devanagari Hindi for Hindi speech and keep standard English gaming/tech terms accurate.',
+          ].join('\n');
+
+  const system = [
+    'You are a strict index-locked ASR word proofreader for short-form Reels.',
+    modeRule,
+    'STRICT INDEX-LOCKED TIMING RULES:',
+    '1. You receive an indexed list of spoken word tokens: [{"i": 0, "w": "..."}, ...].',
+    '2. Return an entry for EVERY index `i` in the exact same order so millisecond timestamps stay 100% locked.',
+    '3. ONLY fix spelling, romanization, capitalization, punctuation, or Custom Terms in `w`. NEVER move words between different indices `i` and NEVER invent new spoken meaning.',
+    '4. If a token is clearly background noise/music hallucination (e.g., "[Music]"), set `"w": ""`.',
+    '5. Output ONLY valid JSON matching: { "tokens": [{ "i": number, "w": string }] }.',
+  ].join('\n\n');
+
+  const user = [
+    customTerms.trim() ? `Custom Terms / Names: ${customTerms.trim()}` : '',
+    `Input Indexed Words JSON:\n${JSON.stringify({ tokens: indexedWords })}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return { system, user };
+}
+
+/**
+ * Strictly applies index-locked Gemma 3 proofread tokens back onto Nova-3 word objects:
+ * - Every mapped single word keeps its EXACT original `[word.start, word.end]` untouched!
+ * - If 1 token splits into 2+ words (e.g., `"bhailog"` -> `"bhai log"`), splits ONLY that single
+ *   word's own `[word.start, word.end]` across its sub-parts without shifting any other word.
+ * - If an index `i` is missing from Gemma output, keeps the original word and exact timestamps.
+ */
+export function applyIndexedProofreadToNovaSegments(
+  segments: Stage1Segment[],
+  proofTokens: IndexedProofreadToken[] | null,
+): Stage1Segment[] {
+  if (!segments.length) return [];
+  const byIndex = new Map<number, string>();
+  if (proofTokens) {
+    for (const item of proofTokens) {
+      if (Number.isInteger(item.i) && !byIndex.has(item.i)) {
+        byIndex.set(item.i, item.w);
+      }
+    }
+  }
+
+  let globalIdx = 0;
+  const out: Stage1Segment[] = [];
+
+  for (const seg of segments) {
+    const origWords = Array.isArray(seg.words) ? seg.words : [];
+    if (origWords.length === 0) {
+      out.push(seg);
+      continue;
+    }
+
+    const updatedWords: NovaWordItem[] = [];
+    for (const origWord of origWords) {
+      const curIdx = globalIdx++;
+      if (!byIndex.has(curIdx)) {
+        updatedWords.push({ ...origWord });
+        continue;
+      }
+
+      const cleaned = cleanNonSpeechText(byIndex.get(curIdx)!);
+      if (!cleaned) {
+        continue;
+      }
+
+      const parts = cleaned.split(/\s+/).filter((p) => p.length > 0);
+      if (parts.length === 0) {
+        continue;
+      }
+
+      if (parts.length === 1) {
+        updatedWords.push({
+          ...origWord,
+          word: parts[0],
+        });
+        continue;
+      }
+
+      // Split ONLY this single word's [origWord.start, origWord.end] across the split words
+      const wStart = origWord.start;
+      const wEnd = Math.max(wStart + 0.04, origWord.end);
+      const totalSpan = wEnd - wStart;
+      const weights = parts.map((p) => Math.max(1, p.length));
+      const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
+      let cursor = wStart;
+
+      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+        const partStart = cursor;
+        const partEnd =
+          pIdx === parts.length - 1
+            ? wEnd
+            : Number((cursor + totalSpan * (weights[pIdx] / weightSum)).toFixed(3));
+        updatedWords.push({
+          ...origWord,
+          word: parts[pIdx],
+          start: Number(partStart.toFixed(3)),
+          end: Math.max(Number((partStart + 0.02).toFixed(3)), partEnd),
+        });
+        cursor = partEnd;
+      }
+    }
+
+    if (updatedWords.length > 0) {
+      out.push({
+        id: out.length,
+        start: updatedWords[0].start,
+        end: Math.max(updatedWords[0].start + 0.04, updatedWords[updatedWords.length - 1].end),
+        text: updatedWords.map((w) => w.word).join(' '),
+        words: updatedWords,
+      });
+    }
+  }
+
+  return out;
+}
+
 function buildProofreaderPrompts(
   segments: Stage1Segment[],
   languageMode: WorkerLanguageMode,
@@ -436,6 +624,66 @@ function extractTextFromAiChatResponse(res: unknown): string {
   return '';
 }
 
+async function runIndexedWordProofreader(
+  ai: CfAiBinding,
+  segments: Stage1Segment[],
+  languageMode: WorkerLanguageMode,
+  customTerms: string,
+): Promise<{
+  segments: Stage1Segment[];
+  proofreaderModel: string | null;
+}> {
+  const flatWords: IndexedProofreadToken[] = [];
+  for (const seg of segments) {
+    if (Array.isArray(seg.words)) {
+      for (const w of seg.words) {
+        flatWords.push({ i: flatWords.length, w: w.word });
+      }
+    }
+  }
+  if (flatWords.length === 0) {
+    return runStage2Proofreader(ai, segments, languageMode, customTerms);
+  }
+
+  const { system, user } = buildIndexedWordProofreaderPrompts(
+    flatWords,
+    languageMode,
+    customTerms,
+  );
+
+  const models = [
+    '@cf/google/gemma-3-12b-it',
+    '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  ];
+
+  for (const model of models) {
+    try {
+      const llmRes = await ai.run(model, {
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+        temperature: 0.08,
+        max_tokens: 2200,
+      });
+      const rawText = extractTextFromAiChatResponse(llmRes);
+      const parsedTokens = extractJsonIndexedTokens(rawText);
+      if (parsedTokens && parsedTokens.length > 0) {
+        const merged = applyIndexedProofreadToNovaSegments(segments, parsedTokens);
+        return { segments: merged, proofreaderModel: model };
+      }
+    } catch (err) {
+      if (isQuotaOrRateLimitError(err)) {
+        // Return untouched exact Nova-3 millisecond words rather than failing transcription
+        return { segments, proofreaderModel: null };
+      }
+      // Fall through to secondary LLM or untouched Stage 1 words
+    }
+  }
+
+  return { segments, proofreaderModel: null };
+}
+
 async function runStage2Proofreader(
   ai: CfAiBinding,
   segments: Stage1Segment[],
@@ -447,6 +695,10 @@ async function runStage2Proofreader(
 }> {
   if (segments.length === 0) {
     return { segments: [], proofreaderModel: null };
+  }
+
+  if (segments.some((s) => Array.isArray(s.words) && s.words.length > 0)) {
+    return runIndexedWordProofreader(ai, segments, languageMode, customTerms);
   }
 
   const { system, user } = buildProofreaderPrompts(
@@ -506,6 +758,30 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+async function runWhisperTurboStage1(
+  ai: CfAiBinding,
+  audioBuffer: ArrayBuffer,
+  languageMode: WorkerLanguageMode,
+  customTerms: string,
+  cutDuration: number,
+): Promise<Stage1Segment[]> {
+  const base64Audio = arrayBufferToBase64Chunked(audioBuffer);
+  const whisperRes = await ai.run('@cf/openai/whisper-large-v3-turbo', {
+    audio: base64Audio,
+    task: 'transcribe',
+    language: languageMode === 'english' ? 'en' : 'hi',
+    vad_filter: false,
+    hallucination_silence_threshold: 1.5,
+    beam_size: 5,
+    condition_on_previous_text: false,
+    no_speech_threshold: 0.6,
+    compression_ratio_threshold: 2.4,
+    log_prob_threshold: -1,
+    initial_prompt: buildContextPrompt(languageMode, customTerms),
+  });
+  return parseWhisperSegments(whisperRes, cutDuration);
+}
+
 async function handleTranscribe(request: Request, env: WorkerEnv): Promise<Response> {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -538,9 +814,9 @@ async function handleTranscribe(request: Request, env: WorkerEnv): Promise<Respo
   const rawLang = String(formData.get('languageMode') || 'hinglish');
   const languageMode: WorkerLanguageMode =
     rawLang === 'english' || rawLang === 'hindi' ? rawLang : 'hinglish';
-  const rawEngine = String(formData.get('engine') || 'whisper-turbo');
-  const engine: WorkerEngine =
-    rawEngine === 'nova-3' ? 'nova-3' : 'whisper-turbo';
+  const rawEngine = String(formData.get('engine') || 'nova-3');
+  const requestedEngine: WorkerEngine =
+    rawEngine === 'whisper-turbo' ? 'whisper-turbo' : 'nova-3';
   const focusMainSpeaker = String(formData.get('focusMainSpeaker') || 'true') !== 'false';
   const customTerms = String(formData.get('customTerms') || '').slice(0, 400);
   const parsedCutDur = Number(formData.get('cutDuration') || 12);
@@ -549,43 +825,55 @@ async function handleTranscribe(request: Request, env: WorkerEnv): Promise<Respo
     : 12;
 
   try {
+    const audioBuffer = await audioEntry.arrayBuffer();
+    const audioMimeType = audioEntry.type || 'audio/wav';
+    let actualEngine: WorkerEngine = requestedEngine;
+    let fallbackFrom: WorkerEngine | undefined;
     let stage1Segments: Stage1Segment[] = [];
 
-    if (engine === 'nova-3') {
-      const novaRes = await env.AI.run('@cf/deepgram/nova-3', {
-        audio: {
-          body: audioEntry.stream(),
-          contentType: audioEntry.type || 'audio/wav',
-        },
-        language: languageMode === 'english' ? 'en' : 'multi',
-        smart_format: true,
-        punctuate: true,
-        diarize: true,
-        filler_words: false,
-        ...(customTerms.trim() ? { keyterm: customTerms.trim() } : {}),
-      });
-      stage1Segments = extractNovaSegments(
-        novaRes,
-        focusMainSpeaker,
+    if (requestedEngine === 'nova-3') {
+      try {
+        const novaStream = new Blob([audioBuffer], { type: audioMimeType }).stream();
+        const novaRes = await env.AI.run('@cf/deepgram/nova-3', {
+          audio: {
+            body: novaStream,
+            contentType: audioMimeType,
+          },
+          language: languageMode === 'english' ? 'en' : 'hi',
+          smart_format: true,
+          punctuate: true,
+          diarize: true,
+          filler_words: false,
+          ...(customTerms.trim() ? { keyterm: customTerms.trim() } : {}),
+        });
+        stage1Segments = extractNovaSegments(
+          novaRes,
+          focusMainSpeaker,
+          cutDuration,
+        );
+        if (stage1Segments.length === 0) {
+          throw new Error('Nova-3 returned empty segments');
+        }
+      } catch {
+        // Automatic seamless fallback to Whisper Large v3 Turbo whenever Nova-3 fails or hits 429
+        actualEngine = 'whisper-turbo';
+        fallbackFrom = 'nova-3';
+        stage1Segments = await runWhisperTurboStage1(
+          env.AI,
+          audioBuffer,
+          languageMode,
+          customTerms,
+          cutDuration,
+        );
+      }
+    } else {
+      stage1Segments = await runWhisperTurboStage1(
+        env.AI,
+        audioBuffer,
+        languageMode,
+        customTerms,
         cutDuration,
       );
-    } else {
-      const audioBuffer = await audioEntry.arrayBuffer();
-      const base64Audio = arrayBufferToBase64Chunked(audioBuffer);
-      const whisperRes = await env.AI.run('@cf/openai/whisper-large-v3-turbo', {
-        audio: base64Audio,
-        task: 'transcribe',
-        language: languageMode === 'english' ? 'en' : 'hi',
-        vad_filter: true,
-        hallucination_silence_threshold: 1.5,
-        beam_size: 5,
-        condition_on_previous_text: false,
-        no_speech_threshold: 0.6,
-        compression_ratio_threshold: 2.4,
-        log_prob_threshold: -1,
-        initial_prompt: buildContextPrompt(languageMode, customTerms),
-      });
-      stage1Segments = parseWhisperSegments(whisperRes, cutDuration);
     }
 
     const { segments: proofreadSegments, proofreaderModel } =
@@ -598,7 +886,8 @@ async function handleTranscribe(request: Request, env: WorkerEnv): Promise<Respo
 
     return jsonResponse({
       ok: true,
-      engine,
+      engine: actualEngine,
+      ...(fallbackFrom ? { fallbackFrom } : {}),
       languageMode,
       proofreaderModel,
       segments: proofreadSegments,

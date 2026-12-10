@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, {
+  applyIndexedProofreadToNovaSegments,
   arrayBufferToBase64Chunked,
   buildContextPrompt,
+  extractJsonIndexedTokens,
   extractJsonSegments,
   extractNovaSegments,
   parseVttSegments,
@@ -291,4 +293,146 @@ test('Worker serves /manifest.webmanifest, /sw.js, /icons/*, and /.well-known/* 
   );
   assert.equal(missingWellKnown.status, 404);
 });
+
+test('applyIndexedProofreadToNovaSegments locks exact word timestamps across spelling fixes, 1->2 splits, and missing indices', () => {
+  const segs = [
+    {
+      id: 0,
+      start: 0.5,
+      end: 2.1,
+      text: 'bye bhailog clutch',
+      words: [
+        { word: 'bye', start: 0.5, end: 0.85, confidence: 0.72 },
+        { word: 'bhailog', start: 0.9, end: 1.5, confidence: 0.88 },
+        { word: 'clutch', start: 1.55, end: 2.1, confidence: 0.96 },
+      ],
+    },
+  ];
+
+  const rawJson = '```json\n{"tokens":[{"i":0,"w":"Bhai"},{"i":1,"w":"bhai log"}]}\n```';
+  const parsedTokens = extractJsonIndexedTokens(rawJson);
+  assert.ok(parsedTokens);
+
+  const locked = applyIndexedProofreadToNovaSegments(segs, parsedTokens);
+  assert.equal(locked.length, 1);
+  assert.equal(locked[0].text, 'Bhai bhai log clutch');
+  assert.equal(locked[0].words?.length, 4);
+
+  // Word 0 kept exact untouched [0.5, 0.85]
+  assert.equal(locked[0].words?.[0].word, 'Bhai');
+  assert.equal(locked[0].words?.[0].start, 0.5);
+  assert.equal(locked[0].words?.[0].end, 0.85);
+
+  // Word 1 ("bhailog") split ONLY within [0.9, 1.5]
+  assert.equal(locked[0].words?.[1].word, 'bhai');
+  assert.equal(locked[0].words?.[1].start, 0.9);
+  assert.equal(locked[0].words?.[2].word, 'log');
+  assert.equal(locked[0].words?.[2].end, 1.5);
+  assert.ok((locked[0].words?.[1].end ?? 0) <= (locked[0].words?.[2].start ?? 0) + 0.001);
+
+  // Missing index 2 ("clutch") kept untouched original word + exact timestamps
+  assert.equal(locked[0].words?.[3].word, 'clutch');
+  assert.equal(locked[0].words?.[3].start, 1.55);
+  assert.equal(locked[0].words?.[3].end, 2.1);
+});
+
+test('POST /api/transcribe defaults to Nova-3 (language hi/en) with index-locked Gemma 3 and auto-falls back to Whisper Turbo (vad_filter false)', async () => {
+  const wavBlob = new Blob([new Uint8Array(128)], { type: 'audio/wav' });
+  const form = new FormData();
+  form.append('audio', wavBlob, 'clip.wav');
+  form.append('languageMode', 'hinglish');
+  form.append('cutDuration', '5.0');
+
+  let novaInput: Record<string, unknown> | null = null;
+  const res = await worker.fetch(
+    new Request('https://clipcraft.workers.dev/api/transcribe', {
+      method: 'POST',
+      body: form,
+    }),
+    {
+      AI: {
+        run: async (model: string, input: Record<string, unknown>) => {
+          if (model === '@cf/deepgram/nova-3') {
+            novaInput = input;
+            return {
+              results: {
+                channels: [
+                  {
+                    alternatives: [
+                      {
+                        words: [
+                          { word: 'bye', start: 0.3, end: 0.65, speaker: 0, confidence: 0.8 },
+                          { word: 'clutch', start: 0.7, end: 1.15, speaker: 0, confidence: 0.95 },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            };
+          }
+          return {
+            response: '{"tokens":[{"i":0,"w":"Bhai"},{"i":1,"w":"clutch!"}]}',
+          };
+        },
+      },
+    },
+  );
+
+  assert.equal(res.status, 200);
+  const data = (await res.json()) as {
+    ok: boolean;
+    engine: string;
+    segments: Array<{ text: string; words?: Array<{ word: string; start: number; end: number }> }>;
+  };
+  assert.equal(data.engine, 'nova-3');
+  assert.equal(novaInput?.['language'], 'hi');
+  assert.equal(data.segments[0].text, 'Bhai clutch!');
+  assert.equal(data.segments[0].words?.[0].start, 0.3);
+  assert.equal(data.segments[0].words?.[1].end, 1.15);
+
+  // Seamless fallback to Whisper Turbo when Nova-3 fails with 429
+  const formFallback = new FormData();
+  formFallback.append('audio', wavBlob, 'clip.wav');
+  formFallback.append('languageMode', 'hinglish');
+  let whisperInput: Record<string, unknown> | null = null;
+
+  const fallbackRes = await worker.fetch(
+    new Request('https://clipcraft.workers.dev/api/transcribe', {
+      method: 'POST',
+      body: formFallback,
+    }),
+    {
+      AI: {
+        run: async (model: string, input: Record<string, unknown>) => {
+          if (model === '@cf/deepgram/nova-3') {
+            throw new Error('429 Nova-3 rate limit');
+          }
+          if (model === '@cf/openai/whisper-large-v3-turbo') {
+            whisperInput = input;
+            return {
+              segments: [{ id: 0, start: 0.2, end: 1.5, text: 'भाई ओपी' }],
+            };
+          }
+          return {
+            response: '{"segments":[{"id":0,"text":"Bhai OP!"}]}',
+          };
+        },
+      },
+    },
+  );
+
+  assert.equal(fallbackRes.status, 200);
+  const fbData = (await fallbackRes.json()) as {
+    ok: boolean;
+    engine: string;
+    fallbackFrom?: string;
+    segments: Array<{ text: string }>;
+  };
+  assert.equal(fbData.engine, 'whisper-turbo');
+  assert.equal(fbData.fallbackFrom, 'nova-3');
+  assert.equal(whisperInput?.['vad_filter'], false);
+  assert.equal(fbData.segments[0].text, 'Bhai OP!');
+});
+
 

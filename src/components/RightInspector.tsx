@@ -38,6 +38,7 @@ import type {
   WordToken,
 } from '../types/studio';
 import {
+  DEFAULT_SYNC_OFFSET_MS,
   fixWordsCapitalization,
   formatTimecode,
   groupWordsIntoPhrases,
@@ -107,16 +108,16 @@ const CLOUD_AI_ENGINES: Array<{
   note: string;
 }> = [
   {
-    id: 'whisper-turbo',
-    label: 'Cloudflare Whisper Turbo',
-    badge: 'Default · Free',
-    note: 'Whisper Large v3 Turbo + Gemma 3 Hinglish Proofreader (~120 free 60s clips/day)',
-  },
-  {
     id: 'nova-3',
     label: 'Cloudflare Nova-3 Pro',
-    badge: 'Noisy Audio + Diarize',
-    note: 'Deepgram Nova-3 + Gemma 3 Proofreader · Native ms sync & speaker separation',
+    badge: 'Default · Best Sync',
+    note: 'Deepgram Nova-3 + Index-Locked Gemma 3 · Native ms timestamps & auto-fallback',
+  },
+  {
+    id: 'whisper-turbo',
+    label: 'Cloudflare Whisper Turbo',
+    badge: 'Fallback · Free',
+    note: 'Whisper Large v3 Turbo + Gemma 3 Hinglish Proofreader (~120 free 60s clips/day)',
   },
   {
     id: 'local-offline',
@@ -606,6 +607,93 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </button>
               </div>
 
+              {/* Live Instant Sync Fine-Tuner Bar + Slider (-500ms to +500ms, Default -50ms) */}
+              <div
+                data-testid="live-sync-bar-ai"
+                className="space-y-1.5 rounded-lg border border-white/10 bg-zinc-950/60 p-2.5"
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <label
+                    htmlFor="sync-offset-slider"
+                    className="font-medium text-zinc-300"
+                  >
+                    Live Audio Sync Fine-Tuner
+                  </label>
+                  <span
+                    data-testid="sync-offset-readout-ai"
+                    className="rounded-md border border-cyan-500/35 bg-cyan-500/12 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-cyan-300"
+                  >
+                    Sync: {syncOffsetMs > 0 ? `+${syncOffsetMs}ms` : `${syncOffsetMs}ms`}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  <button
+                    type="button"
+                    data-testid="sync-nudge-ai--100"
+                    onClick={() =>
+                      onSyncOffsetChange(Math.max(-500, syncOffsetMs - 100))
+                    }
+                    className="rounded-md border border-white/10 bg-zinc-900 py-1 font-mono text-[10px] font-medium text-zinc-200 transition-colors hover:border-cyan-500/45 hover:text-white"
+                  >
+                    -100ms
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sync-nudge-ai--25"
+                    onClick={() =>
+                      onSyncOffsetChange(Math.max(-500, syncOffsetMs - 25))
+                    }
+                    className="rounded-md border border-white/10 bg-zinc-900 py-1 font-mono text-[10px] font-medium text-zinc-200 transition-colors hover:border-cyan-500/45 hover:text-white"
+                  >
+                    -25ms
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sync-nudge-ai-+25"
+                    onClick={() =>
+                      onSyncOffsetChange(Math.min(500, syncOffsetMs + 25))
+                    }
+                    className="rounded-md border border-white/10 bg-zinc-900 py-1 font-mono text-[10px] font-medium text-zinc-200 transition-colors hover:border-cyan-500/45 hover:text-white"
+                  >
+                    +25ms
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sync-nudge-ai-+100"
+                    onClick={() =>
+                      onSyncOffsetChange(Math.min(500, syncOffsetMs + 100))
+                    }
+                    className="rounded-md border border-white/10 bg-zinc-900 py-1 font-mono text-[10px] font-medium text-zinc-200 transition-colors hover:border-cyan-500/45 hover:text-white"
+                  >
+                    +100ms
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sync-reset-ai"
+                    onClick={() => onSyncOffsetChange(DEFAULT_SYNC_OFFSET_MS)}
+                    className="rounded-md border border-white/10 bg-zinc-950 py-1 font-mono text-[10px] text-zinc-400 transition-colors hover:border-cyan-500/40 hover:text-zinc-100"
+                  >
+                    Reset
+                  </button>
+                </div>
+                <input
+                  id="sync-offset-slider"
+                  data-testid="sync-offset-slider"
+                  type="range"
+                  min={-500}
+                  max={500}
+                  step={10}
+                  value={syncOffsetMs}
+                  onChange={(e) => onSyncOffsetChange(Number(e.target.value))}
+                  className="studio-slider w-full"
+                />
+                <div className="flex justify-between font-mono text-[10px] text-zinc-500">
+                  <span>-500ms earlier</span>
+                  <span>Default {DEFAULT_SYNC_OFFSET_MS}ms</span>
+                  <span>+500ms later</span>
+                </div>
+              </div>
+
               {aiSubMode === 'script' ? (
                 <div className="space-y-3" data-testid="instant-script-panel">
                   <div className="rounded-lg border border-violet-500/25 bg-violet-500/8 px-3 py-2 text-[11px] leading-relaxed text-violet-200">
@@ -751,9 +839,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                                 <span>{eng.label}</span>
                                 <span
                                   className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
-                                    eng.id === 'whisper-turbo'
+                                    eng.id === 'nova-3'
                                       ? 'bg-emerald-500/15 text-emerald-300'
-                                      : eng.id === 'nova-3'
+                                      : eng.id === 'whisper-turbo'
                                         ? 'bg-violet-500/20 text-violet-300'
                                         : 'bg-zinc-800 text-zinc-300'
                                   }`}
@@ -1119,49 +1207,80 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   </div>
                 )}
               </div>
-
-              {/* Global Audio Sync Fine-Tune Slider (-400ms to +400ms) */}
-              <div className="space-y-1.5 border-t border-white/10 pt-3">
-                <div className="flex items-center justify-between text-xs">
-                  <label
-                    htmlFor="sync-offset-slider"
-                    className="font-medium text-zinc-300"
-                  >
-                    Global Audio Sync Offset
-                  </label>
-                  <span className="font-mono text-[11px] tabular-nums text-cyan-400">
-                    {syncOffsetMs > 0 ? `+${syncOffsetMs}ms` : `${syncOffsetMs}ms`}
-                  </span>
-                </div>
-                <input
-                  id="sync-offset-slider"
-                  data-testid="sync-offset-slider"
-                  type="range"
-                  min={-400}
-                  max={400}
-                  step={10}
-                  value={syncOffsetMs}
-                  onChange={(e) => onSyncOffsetChange(Number(e.target.value))}
-                  className="studio-slider w-full"
-                />
-                <div className="flex justify-between font-mono text-[10px] text-zinc-500">
-                  <span>-400ms earlier</span>
-                  <button
-                    type="button"
-                    onClick={() => onSyncOffsetChange(0)}
-                    className="text-zinc-400 hover:text-zinc-200"
-                  >
-                    Reset 0ms
-                  </button>
-                  <span>+400ms later</span>
-                </div>
-              </div>
             </div>
           )}
 
           {/* ================= TAB 2: PRECISION WORD-BY-WORD EDITOR ================= */}
           {activeTab === 'editor' && (
             <div className="space-y-4">
+              {/* Live Instant Sync Fine-Tuner Bar (Instant live offset while playing) */}
+              <div
+                data-testid="live-sync-bar-editor"
+                className="space-y-2 rounded-lg border border-white/10 bg-zinc-950/60 p-2.5"
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-zinc-300">
+                    Live Audio Sync Nudge
+                  </span>
+                  <span
+                    data-testid="sync-offset-readout-editor"
+                    className="rounded-md border border-cyan-500/35 bg-cyan-500/12 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-cyan-300"
+                  >
+                    Sync: {syncOffsetMs > 0 ? `+${syncOffsetMs}ms` : `${syncOffsetMs}ms`}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  <button
+                    type="button"
+                    data-testid="sync-nudge-editor--100"
+                    onClick={() =>
+                      onSyncOffsetChange(Math.max(-500, syncOffsetMs - 100))
+                    }
+                    className="rounded-md border border-white/10 bg-zinc-900 py-1 font-mono text-[10px] font-medium text-zinc-200 transition-colors hover:border-cyan-500/45 hover:text-white"
+                  >
+                    -100ms
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sync-nudge-editor--25"
+                    onClick={() =>
+                      onSyncOffsetChange(Math.max(-500, syncOffsetMs - 25))
+                    }
+                    className="rounded-md border border-white/10 bg-zinc-900 py-1 font-mono text-[10px] font-medium text-zinc-200 transition-colors hover:border-cyan-500/45 hover:text-white"
+                  >
+                    -25ms
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sync-nudge-editor-+25"
+                    onClick={() =>
+                      onSyncOffsetChange(Math.min(500, syncOffsetMs + 25))
+                    }
+                    className="rounded-md border border-white/10 bg-zinc-900 py-1 font-mono text-[10px] font-medium text-zinc-200 transition-colors hover:border-cyan-500/45 hover:text-white"
+                  >
+                    +25ms
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sync-nudge-editor-+100"
+                    onClick={() =>
+                      onSyncOffsetChange(Math.min(500, syncOffsetMs + 100))
+                    }
+                    className="rounded-md border border-white/10 bg-zinc-900 py-1 font-mono text-[10px] font-medium text-zinc-200 transition-colors hover:border-cyan-500/45 hover:text-white"
+                  >
+                    +100ms
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sync-reset-editor"
+                    onClick={() => onSyncOffsetChange(DEFAULT_SYNC_OFFSET_MS)}
+                    className="rounded-md border border-white/10 bg-zinc-950 py-1 font-mono text-[10px] text-zinc-400 transition-colors hover:border-cyan-500/40 hover:text-zinc-100"
+                  >
+                    Reset
+                  </button>
+                </div>
+              </div>
+
               {/* Find & Replace All Mini Bar */}
               <form
                 onSubmit={handleFindReplaceAll}

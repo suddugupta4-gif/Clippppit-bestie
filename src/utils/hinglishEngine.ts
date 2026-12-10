@@ -1069,6 +1069,8 @@ function formatSrtTimestamp(seconds: number): string {
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(Math.min(999, ms)).padStart(3, '0')}`;
 }
 
+export const DEFAULT_SYNC_OFFSET_MS = -50;
+
 export function formatSRT(
   words: WordToken[],
   wordsPerLine: number,

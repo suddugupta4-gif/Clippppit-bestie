@@ -26,6 +26,10 @@ import {
   getExportFilename,
   getExportPresetSpec,
 } from './aspectRatios';
+import {
+  computeInterpolatedMediaTime,
+  type TimestampedAudioChunk,
+} from './audioProcessor';
 import { createCaptionAnimState, renderReelFrame } from './canvasRenderer';
 import { renderDemoFrameAtTime } from './demoGenerator';
 
@@ -164,6 +168,43 @@ async function probeSystemAudioClock(
 }
 
 /**
+ * Places decoded stereo/mono packets from `mediabunny` AudioBufferSink into a contiguous
+ * 2-channel Float32Array pair anchored to each packet's exact MP4 PTS (`timestamp - trimStart`)
+ * so AAC/Opus priming delay never drifts relative to video frames.
+ */
+export function assembleTimestampedChunksToStereoChannels(
+  chunks: TimestampedAudioChunk[],
+  trimStart: number,
+  clipDuration: number,
+): { left: Float32Array<ArrayBuffer>; right: Float32Array<ArrayBuffer>; sampleRate: number } {
+  const safeStart = Math.max(0, trimStart);
+  const safeDur = Math.max(0.1, clipDuration);
+  const sourceSampleRate = Math.max(8000, chunks[0]?.buffer?.sampleRate || 48000);
+  const outLen = Math.max(1, Math.round(safeDur * sourceSampleRate));
+  const left = new Float32Array(new ArrayBuffer(outLen * 4));
+  const right = new Float32Array(new ArrayBuffer(outLen * 4));
+
+  for (const chunk of chunks) {
+    const buf = chunk.buffer;
+    const chCount = Math.max(1, buf.numberOfChannels);
+    const ch0 = buf.getChannelData(0);
+    const ch1 = chCount > 1 ? buf.getChannelData(1) : ch0;
+    const packetStartSample = Math.round(
+      (chunk.timestamp - safeStart) * sourceSampleRate,
+    );
+    const iStart = Math.max(0, -packetStartSample);
+    const iEnd = Math.min(buf.length, outLen - packetStartSample);
+    for (let i = iStart; i < iEnd; i++) {
+      const dst = packetStartSample + i;
+      left[dst] = ch0[i];
+      right[dst] = ch1[i];
+    }
+  }
+
+  return { left, right, sampleRate: sourceSampleRate };
+}
+
+/**
  * Normalizes any trimmed clip audio segment (source AudioBuffer or array of decoded chunks)
  * to crisp 48kHz Stereo for 192 kbps AAC WebCodecs encoding with 0ms sync drift.
  */
@@ -199,24 +240,28 @@ async function renderTrimmed48kStereoAudio(params: {
   }
 
   if (chunks && chunks.length > 0) {
+    const assembled = assembleTimestampedChunksToStereoChannels(
+      chunks,
+      trimStart,
+      clipDuration,
+    );
     const offline = new OfflineAudioContext(2, frameCount, sampleRate);
-    for (const chunk of chunks) {
-      const chunkStart = chunk.timestamp;
-      const chunkEnd = chunkStart + chunk.buffer.duration;
-      if (chunkEnd <= trimStart || chunkStart >= trimStart + clipDuration) {
-        continue;
-      }
-      const when = Math.max(0, chunkStart - trimStart);
-      const offset = Math.max(0, trimStart - chunkStart);
-      const maxDur = Math.max(0.001, clipDuration - when);
-      const playDur = Math.min(chunk.buffer.duration - offset, maxDur);
-      if (playDur <= 0) continue;
+    const nativeBuf = offline.createBuffer(
+      2,
+      assembled.left.length,
+      assembled.sampleRate,
+    );
+    nativeBuf.copyToChannel(assembled.left, 0);
+    nativeBuf.copyToChannel(assembled.right, 1);
 
-      const src = offline.createBufferSource();
-      src.buffer = chunk.buffer;
-      src.connect(offline.destination);
-      src.start(when, offset, playDur);
+    if (assembled.sampleRate === sampleRate && assembled.left.length === frameCount) {
+      return nativeBuf;
     }
+
+    const src = offline.createBufferSource();
+    src.buffer = nativeBuf;
+    src.connect(offline.destination);
+    src.start(0);
     return offline.startRendering();
   }
 
@@ -1084,6 +1129,11 @@ async function exportWithMediaRecorder(
     await new Promise<void>((resolve, reject) => {
       let framesRendered = 0;
       let lastProgressPerf = 0;
+      let clockState = {
+        mediaTime: trimStart,
+        perfTime: performance.now(),
+        lastRawTime: trimStart,
+      };
 
       const tick = () => {
         try {
@@ -1094,10 +1144,25 @@ async function exportWithMediaRecorder(
 
           const frameStartPerf = performance.now();
           const wallElapsedMs = frameStartPerf - exportStartPerf;
-          const rawElapsedSec =
-            useRealMaster && masterVideo
-              ? Math.max(0, masterVideo.currentTime - trimStart)
-              : wallElapsedMs / 1000;
+          let rawElapsedSec = wallElapsedMs / 1000;
+
+          if (useRealMaster && masterVideo) {
+            const nextClock = computeInterpolatedMediaTime({
+              mediaTime: clockState.mediaTime,
+              perfTime: clockState.perfTime,
+              nowPerf: frameStartPerf,
+              playbackRate: masterVideo.playbackRate || 1,
+              isPlaying: !masterVideo.paused && !masterVideo.ended,
+              rawCurrentTime: masterVideo.currentTime,
+              lastRawTime: clockState.lastRawTime,
+            });
+            clockState = {
+              mediaTime: nextClock.nextMediaTime,
+              perfTime: nextClock.nextPerfTime,
+              lastRawTime: nextClock.nextLastRawTime,
+            };
+            rawElapsedSec = Math.max(0, nextClock.preciseVideoTime - trimStart);
+          }
 
           const minFrameProgressSec =
             !useRealMaster && framesRendered < minFrames

@@ -29,6 +29,7 @@ import {
 import {
   applySlangRulesToWords,
   DEFAULT_SLANG_RULES,
+  DEFAULT_SYNC_OFFSET_MS,
   formatPlainTranscript,
   formatSRT,
   formatTimecode,
@@ -38,7 +39,9 @@ import {
   alignCloudWhisperSegmentsToWords,
   alignScriptToClipAudio,
   ANDROID_FILE_ACCESS_ERROR_MESSAGE,
+  buildCloudWavChunks,
   type CloudTranscriptSegment,
+  computeInterpolatedMediaTime,
   computeRmsEnvelope,
   createFallbackWaveformPeaks,
   decodeAudioWithTimeout,
@@ -213,10 +216,14 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const mq = window.matchMedia('(min-width: 1024px)');
-    const sync = () => setIsDesktop(mq.matches);
+    const sync = () => setIsDesktop(mq.matches || window.innerWidth >= 1024);
     sync();
     mq.addEventListener('change', sync);
-    return () => mq.removeEventListener('change', sync);
+    window.addEventListener('resize', sync);
+    return () => {
+      mq.removeEventListener('change', sync);
+      window.removeEventListener('resize', sync);
+    };
   }, []);
 
   // Crop, Output Ratio & Layout state
@@ -236,6 +243,15 @@ export default function App() {
   // Playback & Trim state
   const [currentTime, setCurrentTime] = useState<number>(0);
   const currentTimeRef = useRef<number>(0);
+  const playbackClockRef = useRef<{
+    mediaTime: number;
+    perfTime: number;
+    lastRawTime: number;
+  }>({
+    mediaTime: 0,
+    perfTime: 0,
+    lastRawTime: -1,
+  });
   const [trimStart, setTrimStart] = useState<number>(0);
   const [trimEnd, setTrimEnd] = useState<number>(12);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -247,7 +263,7 @@ export default function App() {
 
   // Captions & 100% Local AI Engine state
   const [words, setWords] = useState<WordToken[]>([]);
-  const [syncOffsetMs, setSyncOffsetMs] = useState<number>(0);
+  const [syncOffsetMs, setSyncOffsetMs] = useState<number>(DEFAULT_SYNC_OFFSET_MS);
   const [captionStyle, setCaptionStyle] = useState<CaptionStyle>(
     loadSavedStylePreset,
   );
@@ -265,7 +281,7 @@ export default function App() {
       // ignore storage errors
     }
   }, [captionStyle]);
-  const [cloudEngine, setCloudEngine] = useState<CloudAiEngine>('whisper-turbo');
+  const [cloudEngine, setCloudEngine] = useState<CloudAiEngine>('nova-3');
   const [focusMainSpeaker, setFocusMainSpeaker] = useState<boolean>(true);
   const [customTerms, setCustomTerms] = useState<string>('');
   const [aiStatusNotice, setAiStatusNotice] = useState<string | null>(null);
@@ -740,11 +756,12 @@ export default function App() {
     setPlaybackNotice(null);
     setAiStatusNotice(null);
     setWords([]);
-    setSyncOffsetMs(0);
+    setSyncOffsetMs(DEFAULT_SYNC_OFFSET_MS);
     setTrimStart(0);
     setTrimEnd(12);
     setCurrentTime(0);
     currentTimeRef.current = 0;
+    playbackClockRef.current = { mediaTime: 0, perfTime: 0, lastRawTime: -1 };
     setWaveformPeaks(new Float32Array(320));
     captionAnimStateRef.current = createCaptionAnimState();
     setTranscriptionProgress({ stage: 'idle', percent: 0, message: '' });
@@ -824,9 +841,10 @@ export default function App() {
       setTrimEnd(DEMO_DURATION_SEC);
       setCurrentTime(1.2);
       currentTimeRef.current = 1.2;
+      playbackClockRef.current = { mediaTime: 1.2, perfTime: 0, lastRawTime: -1 };
       captionAnimStateRef.current = createCaptionAnimState();
       setWords(demoWords);
-      setSyncOffsetMs(0);
+      setSyncOffsetMs(DEFAULT_SYNC_OFFSET_MS);
       setTranscriptionProgress({ stage: 'idle', percent: 0, message: '' });
       setStage(targetStage);
 
@@ -843,7 +861,7 @@ export default function App() {
           trimStart: 0,
           trimEnd: DEMO_DURATION_SEC,
           words: demoWords,
-          syncOffsetMs: 0,
+          syncOffsetMs: DEFAULT_SYNC_OFFSET_MS,
         },
       ];
       historyIndexRef.current = 0;
@@ -902,11 +920,12 @@ export default function App() {
         cleanedAudioRef.current = null;
         setHasCleanedAudio(false);
         setWords([]);
-        setSyncOffsetMs(0);
+        setSyncOffsetMs(DEFAULT_SYNC_OFFSET_MS);
         setTrimStart(0);
         setTrimEnd(0);
         setCurrentTime(0);
         currentTimeRef.current = 0;
+        playbackClockRef.current = { mediaTime: 0, perfTime: 0, lastRawTime: -1 };
         historyRef.current = [];
         historyIndexRef.current = -1;
         setHistoryMeta({ index: -1, length: 0 });
@@ -1010,6 +1029,7 @@ export default function App() {
         setTrimEnd(fullDuration);
         setCurrentTime(0);
         currentTimeRef.current = 0;
+        playbackClockRef.current = { mediaTime: 0, perfTime: 0, lastRawTime: -1 };
 
         historyRef.current = [
           {
@@ -1024,7 +1044,7 @@ export default function App() {
             trimStart: 0,
             trimEnd: fullDuration,
             words: [],
-            syncOffsetMs: 0,
+            syncOffsetMs: DEFAULT_SYNC_OFFSET_MS,
           },
         ];
         historyIndexRef.current = 0;
@@ -1188,6 +1208,11 @@ export default function App() {
     if (nextStage === 'editor') {
       // Lock Dashboard start directly to the cut clip's exact trimStart (explicit one-time seek)
       currentTimeRef.current = st.trimStart;
+      playbackClockRef.current = {
+        mediaTime: st.trimStart,
+        perfTime: performance.now(),
+        lastRawTime: st.trimStart,
+      };
       setCurrentTime(st.trimStart);
       if (
         v &&
@@ -1254,6 +1279,11 @@ export default function App() {
           : dur;
       const clamped = Math.max(minBound, Math.min(maxBound, timeSec));
       currentTimeRef.current = clamped;
+      playbackClockRef.current = {
+        mediaTime: clamped,
+        perfTime: performance.now(),
+        lastRawTime: clamped,
+      };
       setCurrentTime(clamped);
       syncDomPlaybackIndicators(clamped);
       if (masterVideoRef.current && !st.videoMeta?.isDemo) {
@@ -1272,6 +1302,11 @@ export default function App() {
       setCurrentTime(currentTimeRef.current);
       if (masterVideoRef.current && !st.videoMeta.isDemo) {
         masterVideoRef.current.pause();
+        playbackClockRef.current = {
+          mediaTime: masterVideoRef.current.currentTime,
+          perfTime: performance.now(),
+          lastRawTime: masterVideoRef.current.currentTime,
+        };
       }
     } else {
       setPlaybackNotice(null);
@@ -1286,6 +1321,11 @@ export default function App() {
           ))
       ) {
         currentTimeRef.current = st.trimStart;
+        playbackClockRef.current = {
+          mediaTime: st.trimStart,
+          perfTime: performance.now(),
+          lastRawTime: st.trimStart,
+        };
         syncDomPlaybackIndicators(st.trimStart);
         if (masterVideoRef.current && !st.videoMeta.isDemo) {
           masterVideoRef.current.currentTime = st.trimStart;
@@ -1387,12 +1427,55 @@ export default function App() {
     }
   }, []);
 
+  // Anchor media clock cleanly to presented hardware video frames via requestVideoFrameCallback
+  useEffect(() => {
+    if (!videoMeta || videoMeta.isDemo || !isPlaying || isExporting) return;
+    const v = masterVideoRef.current as
+      | (HTMLVideoElement & {
+          requestVideoFrameCallback?: (
+            cb: (now: number, meta: { mediaTime: number }) => void,
+          ) => number;
+          cancelVideoFrameCallback?: (handle: number) => void;
+        })
+      | null;
+    if (!v || typeof v.requestVideoFrameCallback !== 'function') return;
+
+    let cancelled = false;
+    let rvfcId = 0;
+
+    const onFrame = (now: number, metadata: { mediaTime: number }) => {
+      if (cancelled) return;
+      if (Number.isFinite(metadata?.mediaTime)) {
+        playbackClockRef.current = {
+          mediaTime: metadata.mediaTime,
+          perfTime: now,
+          lastRawTime: v.currentTime,
+        };
+      }
+      rvfcId = v.requestVideoFrameCallback!(onFrame);
+    };
+
+    rvfcId = v.requestVideoFrameCallback(onFrame);
+    return () => {
+      cancelled = true;
+      if (rvfcId && typeof v.cancelVideoFrameCallback === 'function') {
+        v.cancelVideoFrameCallback(rvfcId);
+      }
+    };
+  }, [videoMeta, isPlaying, isExporting]);
+
   // Draw preview frame when master <video> loads data or completes an explicit seek (NEVER seeks here!)
   const handleMasterVideoFrameReady = useCallback(() => {
     const st = renderStateRef.current;
     if (st.isExporting) return;
     if (masterVideoRef.current && !st.videoMeta?.isDemo) {
-      currentTimeRef.current = masterVideoRef.current.currentTime;
+      const t = masterVideoRef.current.currentTime;
+      currentTimeRef.current = t;
+      playbackClockRef.current = {
+        mediaTime: t,
+        perfTime: performance.now(),
+        lastRawTime: t,
+      };
     }
     drawCurrentPreviewFrame();
     syncDomPlaybackIndicators(currentTimeRef.current);
@@ -1436,7 +1519,7 @@ export default function App() {
     syncDomPlaybackIndicators,
   ]);
 
-  // TRUE ZERO-LAG 60fps Playback Loop driven strictly from masterVideoRef.current (paused during export!)
+  // TRUE ZERO-LAG 60fps Playback Loop driven strictly from 60fps interpolated media clock (paused during export!)
   useEffect(() => {
     if (!videoMeta || !isPlaying || isExporting) return;
     let rafId = 0;
@@ -1476,6 +1559,11 @@ export default function App() {
         ) {
           if (st.loopCut && st.trimEnd > st.trimStart + 0.15) {
             v.currentTime = st.trimStart;
+            playbackClockRef.current = {
+              mediaTime: st.trimStart,
+              perfTime: now,
+              lastRawTime: st.trimStart,
+            };
             if (v.paused) {
               v.play().catch(() => undefined);
             }
@@ -1484,6 +1572,11 @@ export default function App() {
             const endT =
               st.trimEnd > st.trimStart + 0.15 ? st.trimEnd : v.currentTime;
             currentTimeRef.current = endT;
+            playbackClockRef.current = {
+              mediaTime: endT,
+              perfTime: now,
+              lastRawTime: endT,
+            };
             syncDomPlaybackIndicators(endT);
             drawCurrentPreviewFrame();
             setCurrentTime(endT);
@@ -1491,7 +1584,26 @@ export default function App() {
             return;
           }
         }
-        currentTimeRef.current = v.currentTime;
+
+        const nextClock = computeInterpolatedMediaTime({
+          mediaTime: playbackClockRef.current.mediaTime,
+          perfTime: playbackClockRef.current.perfTime,
+          nowPerf: now,
+          playbackRate: v.playbackRate || st.playbackRate || 1,
+          isPlaying: !v.paused && !v.ended,
+          rawCurrentTime: v.currentTime,
+          lastRawTime: playbackClockRef.current.lastRawTime,
+          maxLeadSec: 0.3,
+        });
+        playbackClockRef.current = {
+          mediaTime: nextClock.nextMediaTime,
+          perfTime: nextClock.nextPerfTime,
+          lastRawTime: nextClock.nextLastRawTime,
+        };
+        currentTimeRef.current =
+          st.stage === 'editor' && st.trimEnd > st.trimStart + 0.15
+            ? Math.min(st.trimEnd, nextClock.preciseVideoTime)
+            : nextClock.preciseVideoTime;
       }
 
       // Direct GPU-composited DOM updates + 540x960 Canvas draw (no React reconciler overhead)
@@ -2033,45 +2145,70 @@ export default function App() {
       const activeRules = slangRules;
 
       // Primary Path: Cloudflare Workers AI (POST /api/transcribe, same origin, zero API keys)
-      if (cloudEngine !== 'local-offline' && processed.durationSec <= 65) {
+      // Clips > 28s are sliced cleanly into <= 28s WAV chunks at quiet 10ms vocal-band pauses
+      if (cloudEngine !== 'local-offline') {
         const controller = new AbortController();
         cloudAbortRef.current = controller;
 
         try {
-          setTranscriptionProgress({
-            stage: 'transcribing',
-            percent: 38,
-            message:
-              cloudEngine === 'nova-3'
-                ? 'Stage 1/2: Deepgram Nova-3 + Gemma 3 Hinglish AI...'
-                : 'Stage 1/2: Whisper Large v3 Turbo + Gemma 3 Hinglish AI...',
-          });
-
-          const wavBytes = encodeWavMono16(
+          const cloudChunks = buildCloudWavChunks(
             processed.samples16k,
-            WHISPER_SAMPLE_RATE,
+            processed.vocalRms10ms,
+            processed.durationSec,
+            28,
           );
-          const formData = new FormData();
-          formData.append(
-            'audio',
-            new Blob([wavBytes], { type: 'audio/wav' }),
-            'clip.wav',
-          );
-          formData.append('languageMode', activeLang);
-          formData.append('engine', cloudEngine);
-          formData.append('focusMainSpeaker', String(focusMainSpeaker));
-          formData.append('customTerms', customTerms.trim());
-          formData.append('cutDuration', processed.durationSec.toFixed(3));
+          const allCloudWords: WordToken[] = [];
+          let cloudFallbackReason: string | null = null;
 
-          const response = await fetch('/api/transcribe', {
-            method: 'POST',
-            body: formData,
-            signal: controller.signal,
-          });
-          cloudAbortRef.current = null;
+          for (const chunk of cloudChunks) {
+            const pct = Math.min(
+              84,
+              30 + Math.round(((chunk.index + 0.5) / cloudChunks.length) * 50),
+            );
+            const chunkBadge =
+              cloudChunks.length > 1
+                ? ` (${chunk.index + 1}/${cloudChunks.length})`
+                : '';
+            setTranscriptionProgress({
+              stage: 'transcribing',
+              percent: pct,
+              message:
+                cloudEngine === 'nova-3'
+                  ? `Stage 1/2${chunkBadge}: Deepgram Nova-3 + Gemma 3 Hinglish AI...`
+                  : `Stage 1/2${chunkBadge}: Whisper Large v3 Turbo + Gemma 3 Hinglish AI...`,
+            });
 
-          const contentType = response.headers.get('content-type') || '';
-          if (response.ok && contentType.includes('application/json')) {
+            const wavBytes = encodeWavMono16(
+              chunk.samples16k,
+              WHISPER_SAMPLE_RATE,
+            );
+            const formData = new FormData();
+            formData.append(
+              'audio',
+              new Blob([wavBytes], { type: 'audio/wav' }),
+              `clip-${chunk.index}.wav`,
+            );
+            formData.append('languageMode', activeLang);
+            formData.append('engine', cloudEngine);
+            formData.append('focusMainSpeaker', String(focusMainSpeaker));
+            formData.append('customTerms', customTerms.trim());
+            formData.append('cutDuration', chunk.chunkDurationSec.toFixed(3));
+
+            const response = await fetch('/api/transcribe', {
+              method: 'POST',
+              body: formData,
+              signal: controller.signal,
+            });
+
+            const contentType = response.headers.get('content-type') || '';
+            if (!response.ok || !contentType.includes('application/json')) {
+              cloudFallbackReason =
+                response.status === 429
+                  ? 'Cloudflare Workers AI free daily limit reached (429) — automatically switched to Offline Browser AI.'
+                  : 'Cloudflare Workers AI unavailable on this host — automatically running Offline Browser AI.';
+              break;
+            }
+
             const data = (await response.json()) as {
               ok?: boolean;
               engine?: string;
@@ -2080,71 +2217,79 @@ export default function App() {
               error?: string;
             };
 
-            if (data.ok && Array.isArray(data.segments)) {
-              setTranscriptionProgress({
-                stage: 'post_processing',
-                percent: 88,
-                message: 'Aligning words to 15ms vocal peaks...',
+            if (!data.ok || !Array.isArray(data.segments)) {
+              cloudFallbackReason =
+                'Cloudflare Workers AI unavailable on this host — automatically running Offline Browser AI.';
+              break;
+            }
+
+            const chunkAlignedWords =
+              data.engine === 'nova-3'
+                ? mapNovaWordsFromProofreadSegments(
+                    data.segments,
+                    chunk.chunkDurationSec,
+                  )
+                : alignCloudWhisperSegmentsToWords(
+                    data.segments,
+                    chunk.samples16k,
+                    chunk.chunkDurationSec,
+                  );
+
+            for (const w of chunkAlignedWords) {
+              allCloudWords.push({
+                ...w,
+                id: `c${chunk.index}-${w.id}`,
+                start: Number((w.start + chunk.chunkStartSec).toFixed(3)),
+                end: Number((w.end + chunk.chunkStartSec).toFixed(3)),
               });
-
-              const alignedCloudWords =
-                data.engine === 'nova-3'
-                  ? mapNovaWordsFromProofreadSegments(
-                      data.segments,
-                      processed.durationSec,
-                    )
-                  : alignCloudWhisperSegmentsToWords(
-                      data.segments,
-                      processed.samples16k,
-                      processed.durationSec,
-                    );
-
-              const finalCloudWords = enforceMonotonicTimestamps(
-                processTranscriptWords(
-                  alignedCloudWords,
-                  activeLang,
-                  activeRules,
-                  false,
-                ),
-                processed.durationSec,
-              );
-
-              if (finalCloudWords.length === 0) {
-                setTranscriptionProgress({
-                  stage: 'error',
-                  percent: 0,
-                  message: 'No speech detected in this trimmed clip.',
-                  error:
-                    'No speech was detected in the selected 16kHz audio slice. Click "🔊 Hear AI Audio" to verify your voice is audible in this cut.',
-                });
-                return;
-              }
-
-              handleWordsChange(finalCloudWords, true);
-              const firstStart = finalCloudWords[0]?.start ?? 0;
-              const lastEnd =
-                finalCloudWords[finalCloudWords.length - 1]?.end ??
-                processed.durationSec;
-
-              setTranscriptionProgress({
-                stage: 'done',
-                percent: 100,
-                message: `✓ ${finalCloudWords.length} words synced via Cloudflare AI (${formatMinuteSecond(firstStart)} → ${formatMinuteSecond(lastEnd, true)})`,
-              });
-              return;
             }
           }
 
-          // Clean fallback notice for 429 quota, 503 missing binding, or static preview 404/HTML
-          if (response.status === 429) {
-            setAiStatusNotice(
-              'Cloudflare Workers AI free daily limit reached (429) — automatically switched to Offline Browser AI.',
+          cloudAbortRef.current = null;
+
+          if (!cloudFallbackReason) {
+            setTranscriptionProgress({
+              stage: 'post_processing',
+              percent: 90,
+              message: 'Locking words to 10ms vocal peaks...',
+            });
+
+            const finalCloudWords = enforceMonotonicTimestamps(
+              processTranscriptWords(
+                allCloudWords,
+                activeLang,
+                activeRules,
+                false,
+              ),
+              processed.durationSec,
             );
-          } else {
-            setAiStatusNotice(
-              'Cloudflare Workers AI unavailable on this host — automatically running Offline Browser AI.',
-            );
+
+            if (finalCloudWords.length === 0) {
+              setTranscriptionProgress({
+                stage: 'error',
+                percent: 0,
+                message: 'No speech detected in this trimmed clip.',
+                error:
+                  'No speech was detected in the selected 16kHz audio slice. Click "🔊 Hear AI Audio" to verify your voice is audible in this cut.',
+              });
+              return;
+            }
+
+            handleWordsChange(finalCloudWords, true);
+            const firstStart = finalCloudWords[0]?.start ?? 0;
+            const lastEnd =
+              finalCloudWords[finalCloudWords.length - 1]?.end ??
+              processed.durationSec;
+
+            setTranscriptionProgress({
+              stage: 'done',
+              percent: 100,
+              message: `✓ ${finalCloudWords.length} words synced via Cloudflare AI (${formatMinuteSecond(firstStart)} → ${formatMinuteSecond(lastEnd, true)})`,
+            });
+            return;
           }
+
+          setAiStatusNotice(cloudFallbackReason);
         } catch (cloudErr) {
           cloudAbortRef.current = null;
           if (cloudErr instanceof DOMException && cloudErr.name === 'AbortError') {
@@ -2154,10 +2299,6 @@ export default function App() {
             'Cloudflare Workers AI unreachable (offline or network blocked) — automatically running Offline Browser AI.',
           );
         }
-      } else if (cloudEngine !== 'local-offline' && processed.durationSec > 65) {
-        setAiStatusNotice(
-          'Clip exceeds 65s single-pass Cloud WAV limit — running sequential 15s Offline Browser AI.',
-        );
       }
 
       // Fallback / Offline Browser AI Path (100% Client-Side Whisper ONNX Worker)
@@ -2605,6 +2746,22 @@ export default function App() {
         }}
         onLoadedData={handleMasterVideoFrameReady}
         onSeeked={handleMasterVideoFrameReady}
+        onPlay={(e) => {
+          const t = e.currentTarget.currentTime;
+          playbackClockRef.current = {
+            mediaTime: t,
+            perfTime: performance.now(),
+            lastRawTime: t,
+          };
+        }}
+        onPause={(e) => {
+          const t = e.currentTarget.currentTime;
+          playbackClockRef.current = {
+            mediaTime: t,
+            perfTime: performance.now(),
+            lastRawTime: t,
+          };
+        }}
       />
 
       {stage === 'landing' || !videoMeta ? (
@@ -2760,8 +2917,13 @@ export default function App() {
                 onAutoSyncScript={handleAutoSyncScript}
                 syncOffsetMs={syncOffsetMs}
                 onSyncOffsetChange={(ms) => {
-                  setSyncOffsetMs(ms);
-                  pushHistory(captureSnapshot({ syncOffsetMs: ms }));
+                  const clamped = Math.max(-500, Math.min(500, Math.round(ms)));
+                  renderStateRef.current.syncOffsetMs = clamped;
+                  setSyncOffsetMs(clamped);
+                  if (!renderStateRef.current.isPlaying) {
+                    drawCurrentPreviewFrame();
+                  }
+                  pushHistory(captureSnapshot({ syncOffsetMs: clamped }));
                 }}
                 words={words}
                 onWordsChange={handleWordsChange}

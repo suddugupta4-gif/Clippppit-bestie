@@ -6,10 +6,13 @@ import {
   alignWordsToSegmentEnergy,
   ANDROID_FILE_ACCESS_ERROR_MESSAGE,
   applyVadNoiseFloorSuppression,
+  assembleTimestampedChunksToMono,
+  buildCloudWavChunks,
   buildSequentialTranscriptionWindows,
-  mapNovaWordsFromProofreadSegments,
+  computeInterpolatedMediaTime,
   computeRmsEnvelope,
   computeSlicePeakAbs,
+  computeVocalBandRmsEnvelope,
   createFallbackWaveformPeaks,
   detachUploadedFileToMemory,
   detectSpeechSegments,
@@ -19,6 +22,7 @@ import {
   FileAccessLostError,
   formatMinuteSecond,
   isNotReadableFileError,
+  mapNovaWordsFromProofreadSegments,
   MOBILE_LARGE_FILE_BYTES,
   MOBILE_MAX_CLIP_SEC,
   parseWhisperChunksToWords,
@@ -29,6 +33,7 @@ import {
   splitAudioIntoSpeechWindows,
   splitPhraseWithEnergyGuidance,
   stitchOverlappingWindowWords,
+  VOCAL_BAND_RMS_WINDOW_MS,
   WHISPER_SAMPLE_RATE,
   WHISPER_SILENCE_PEAK,
   WHISPER_STEP_SEC,
@@ -529,3 +534,145 @@ test('mapNovaWordsFromProofreadSegments preserves native ms timestamps and confi
   assert.equal(words[0].confidence, 0.62);
   assert.equal(words[2].confidence, 0.98);
 });
+
+test('assembleTimestampedChunksToMono places decoded MP4 packets at exact PTS sample offsets without drift', () => {
+  const sr = 16000;
+  const ch0a = new Float32Array(1600).fill(0.2); // 100ms
+  const ch1a = new Float32Array(1600).fill(0.4); // stereo avg = 0.3
+  const ch0b = new Float32Array(1600).fill(0.8);
+
+  const assembled = assembleTimestampedChunksToMono(
+    [
+      {
+        timestamp: 2.04, // starts 40ms AFTER trimStart=2.00 (sample 640)
+        buffer: {
+          sampleRate: sr,
+          length: 1600,
+          numberOfChannels: 2,
+          getChannelData: (c: number) => (c === 0 ? ch0a : ch1a),
+        },
+      },
+      {
+        timestamp: 2.20, // starts 200ms AFTER trimStart=2.00 (sample 3200)
+        buffer: {
+          sampleRate: sr,
+          length: 1600,
+          numberOfChannels: 1,
+          getChannelData: () => ch0b,
+        },
+      },
+    ],
+    2.0,
+    2.5,
+  );
+
+  assert.equal(assembled.sampleRate, 16000);
+  assert.equal(assembled.monoAtSr.length, 8000);
+  assert.equal(assembled.monoAtSr[639], 0);
+  assert.ok(Math.abs(assembled.monoAtSr[640] - 0.3) < 1e-5);
+  assert.equal(assembled.monoAtSr[3199], 0);
+  assert.ok(Math.abs(assembled.monoAtSr[3200] - 0.8) < 1e-5);
+});
+
+test('computeVocalBandRmsEnvelope isolates 300Hz-3000Hz speech over sub-bass rumble at 10ms resolution', () => {
+  assert.equal(VOCAL_BAND_RMS_WINDOW_MS, 10);
+  const sr = 16000;
+  const n = 16000; // 1.0s
+  const lowRumble = new Float32Array(n);
+  const vocalTone = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    lowRumble[i] = 0.8 * Math.sin((2 * Math.PI * 60 * i) / sr); // 60Hz sub-bass
+    vocalTone[i] = 0.8 * Math.sin((2 * Math.PI * 1000 * i) / sr); // 1kHz speech
+  }
+  const rumbleRms = computeVocalBandRmsEnvelope(lowRumble, sr, 10);
+  const vocalRms = computeVocalBandRmsEnvelope(vocalTone, sr, 10);
+  assert.equal(rumbleRms.length, 100);
+  assert.equal(vocalRms.length, 100);
+  assert.ok(vocalRms[50] > rumbleRms[50] * 5, `Expected 1kHz vocal energy >> 60Hz rumble (${vocalRms[50]} vs ${rumbleRms[50]})`);
+});
+
+test('buildCloudWavChunks splits >28s clips at quietest 10ms vocal pause with exact sample-locked offsets', () => {
+  const dur = 44;
+  const sr = 16000;
+  const samples = new Float32Array(dur * sr);
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = 0.45 * Math.sin((2 * Math.PI * 750 * i) / sr);
+  }
+  // Carve quiet pause around 22.0s - 22.8s
+  const quietFrom = Math.round(22.0 * sr);
+  const quietTo = Math.round(22.8 * sr);
+  for (let i = quietFrom; i < quietTo; i++) {
+    samples[i] = 0;
+  }
+
+  const vocalRms = computeVocalBandRmsEnvelope(samples, sr, 10);
+  const chunks = buildCloudWavChunks(samples, vocalRms, dur, 28, 16, 10);
+  assert.equal(chunks.length, 2);
+  assert.ok(chunks[0].chunkDurationSec <= 28.01);
+  assert.ok(chunks[1].chunkDurationSec <= 28.01);
+  assert.equal(chunks[0].startSample, 0);
+  assert.equal(chunks[0].chunkStartSec, 0);
+  assert.equal(chunks[1].startSample, chunks[0].endSample);
+  assert.equal(chunks[1].chunkStartSec, chunks[1].startSample / sr);
+  assert.ok(
+    chunks[1].chunkStartSec >= 21.8 && chunks[1].chunkStartSec <= 23.0,
+    `Expected split near 22s pause, got ${chunks[1].chunkStartSec}s`,
+  );
+  assert.equal(chunks[0].samples16k.length + chunks[1].samples16k.length, samples.length);
+});
+
+test('alignCloudWhisperSegmentsToWords clamps seg.end against nextSeg.start - 0.02', () => {
+  const audio = new Float32Array(48_000);
+  for (let i = 1600; i < 44_000; i++) {
+    audio[i] = 0.55 * Math.sin((2 * Math.PI * 650 * i) / 16000);
+  }
+  const words = alignCloudWhisperSegmentsToWords(
+    [
+      { id: 0, start: 0.2, end: 1.8, text: 'Bhai dekho' },
+      { id: 1, start: 1.4, end: 2.6, text: 'headshot' },
+    ],
+    audio,
+    3.0,
+  );
+  assert.equal(words.length, 3);
+  assert.ok(words[1].end <= words[2].start, `Expected non-overlapping segments, got ${words[1].end} vs ${words[2].start}`);
+  assert.ok(words[1].end <= 1.4, `Expected seg 0 clamped near nextSeg.start - 0.02, got ${words[1].end}`);
+});
+
+test('computeInterpolatedMediaTime interpolates smoothly at 60fps up to +0.30s and anchors on rawCurrentTime updates', () => {
+  const step1 = computeInterpolatedMediaTime({
+    mediaTime: 4.0,
+    perfTime: 1000,
+    nowPerf: 1080, // +80ms elapsed while video.currentTime stays stuck at 4.0
+    playbackRate: 1,
+    isPlaying: true,
+    rawCurrentTime: 4.0,
+    lastRawTime: 4.0,
+  });
+  assert.ok(Math.abs(step1.preciseVideoTime - 4.08) < 1e-6);
+
+  const clamped = computeInterpolatedMediaTime({
+    mediaTime: 4.0,
+    perfTime: 1000,
+    nowPerf: 1650, // +650ms stall -> must clamp at +0.30s
+    playbackRate: 1,
+    isPlaying: true,
+    rawCurrentTime: 4.0,
+    lastRawTime: 4.0,
+  });
+  assert.ok(Math.abs(clamped.preciseVideoTime - 4.3) < 1e-6);
+
+  const anchored = computeInterpolatedMediaTime({
+    mediaTime: 4.0,
+    perfTime: 1000,
+    nowPerf: 1250,
+    playbackRate: 1,
+    isPlaying: true,
+    rawCurrentTime: 4.25, // browser ticked!
+    lastRawTime: 4.0,
+  });
+  assert.equal(anchored.preciseVideoTime, 4.25);
+  assert.equal(anchored.nextMediaTime, 4.25);
+  assert.equal(anchored.nextLastRawTime, 4.25);
+});
+

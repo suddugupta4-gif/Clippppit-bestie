@@ -1,0 +1,44 @@
+Fix the audio-to-caption synchronization delay so captions lock tightly to the exact millisecond every word is spoken in BOTH live preview and exported 1080p MP4—WITHOUT breaking Cloudflare Workers AI, Delete Clip, aspect ratios (`9:16`, `4:5`, `1:1`, `3:4`, `16:9`), PWA, `assetlinks.json`, background videos, or the 8 AE animations:
+
+### 1. ELIMINATE MP4 CONTAINER AUDIO-VIDEO DRIFT USING `mediabunny` DEMUXER (`src/utils/audioProcessor.ts` & `videoExporter.ts`)
+- **Root Cause Fix (100–600ms MP4 Edit-List Offset):** Standard `audioCtx.decodeAudioData(arrayBuffer)` ignores MP4 presentation timestamps (`PTS` / edit lists), causing extracted audio to start 100–600ms earlier or later than `<video>.currentTime` on phone recordings and OBS/gaming clips!
+- Upgrade `extractTrimmedAudio` in `src/utils/audioProcessor.ts` (and stereo audio extraction in `videoExporter.ts`) to extract `[trimStart, trimEnd]` **FIRST using `mediabunny`'s `Input` + `BlobSource` + `AudioBufferSink`**:
+  - Read `const audioTrack = await input.getPrimaryAudioTrack();` and `const sink = new AudioBufferSink(audioTrack);`
+  - Iterate `for await (const wrapped of sink.buffers(trimStart, trimEnd))` and copy samples directly using each buffer's exact MP4 presentation timestamp (`wrapped.timestamp`) into the exact target offset `Math.round((wrapped.timestamp - trimStart) * sampleRate)`!
+  - Only fall back to `AudioContext.decodeAudioData()` if `AudioBufferSink` throws or no track is decodable.
+- Resample cleanly to exact `16,000 Hz` mono WAV for `/api/transcribe` (preserving exact duration `cutDuration = trimEnd - trimStart`) and compute a crisp **10ms vocal-band (`300Hz–3000Hz`) RMS energy curve** simultaneously.
+- For clips longer than 28s, slice WAV into clean `<= 28s` chunks and add exact `chunkStartSec` (`sampleOffset / 16000`) to every returned word's `start` and `end`.
+
+### 2. LOCK EXACT NATIVE MILLISECOND WORD TIMESTAMPS IN `src/worker.ts`
+- Make **`Cloudflare Nova-3 Pro` (`@cf/deepgram/nova-3`)** the **DEFAULT** engine in the UI (`language: languageMode === "english" ? "en" : "hi"`, `smart_format: true`, `punctuate: true`, `diarize: true`, `filler_words: false`, `keyterm`), with automatic seamless fallback to `whisper-turbo` if Nova-3 returns `429` or fails.
+- **STRICT INDEX-LOCKED GEMMA 3 PROOFREADING (NEVER DESTROY WORD TIMESTAMPS!):**
+  - When Stage 2 (`@cf/google/gemma-3-12b-it` / fallback `@cf/meta/llama-3.3-70b-instruct-fp8-fast`) proofreads and Romanizes Nova-3's words:
+    - Send indexed tokens `[{ i: 0, w: "..." }, ...]`.
+    - Map every returned `{ i, w }` strictly back to the original word's **exact untouched `start` and `end` milliseconds**!
+    - If Gemma turns 1 token into 2 words (e.g., `"bhailog"` → `"bhai log"`), split ONLY that single word's `[word.start, word.end]` cleanly across those 2 sub-words—NEVER re-spread timestamps across the whole sentence or clip!
+    - If Gemma misses an index `i`, keep the original word and its exact `start`/`end`!
+- **Tighten `whisper-turbo` Mode Sync Too:**
+  - Ensure `vad_filter: false` on `@cf/openai/whisper-large-v3-turbo` (prevents faster-whisper from stretching segment end times across silences!).
+  - On the frontend, clamp each Whisper segment's `end = Math.min(seg.end, nextSeg.start - 0.02)`, shrink `[seg.start, seg.end]` tightly inward onto the **10ms `300Hz–3000Hz` vocal-band RMS energy bounds** (ignoring silence & sub-bass music!), and align words to real vocal energy valleys (`>= 90ms` dips) + syllable weights.
+
+### 3. 60FPS INTERPOLATED MEDIA CLOCK (FIXES ANDROID CHROME 250ms `video.currentTime` LAG!)
+- **Root Cause Fix:** On Android Chrome and mobile WebViews, `video.currentTime` only refreshes every ~200–250ms while playing, making captions appear delayed and jerky.
+- Add a clean high-resolution playback clock ref in the Dashboard preview loop:
+  - Store `clockRef = { mediaTime: trimStart, perfTime: performance.now(), lastRawTime: -1 }`.
+  - Whenever `video.currentTime !== clockRef.lastRawTime` (or on `play`, `pause`, `seeked`, and `requestVideoFrameCallback`), update `clockRef.mediaTime = video.currentTime`, `clockRef.lastRawTime = video.currentTime`, and `clockRef.perfTime = performance.now()`.
+  - While playing (`!video.paused && !video.ended`), compute smooth 60fps interpolated time:
+    ```ts
+    const elapsed = ((performance.now() - clockRef.perfTime) / 1000) * (video.playbackRate || 1);
+    const preciseVideoTime = clockRef.mediaTime + Math.min(elapsed, 0.30);
+    const relativeTime = Math.max(0, preciseVideoTime - trimStart) + (syncOffsetMs / 1000);
+    ```
+  - When paused, use `relativeTime = Math.max(0, video.currentTime - trimStart) + (syncOffsetMs / 1000)`.
+  - Verify `canvasRenderer.ts` uses ONLY `relativeTime` (never raw `video.currentTime`!) and verify `videoExporter.ts` passes `relativeTime = (frameIdx / targetFps) + (syncOffsetMs / 1000)` so exported MP4 sync matches live preview to 0ms!
+
+### 4. LIVE INSTANT SYNC FINE-TUNER RIGHT BELOW THE PREVIEW
+- Default `syncOffsetMs` to **`-50ms`** (standard pro-editor visual lead so words pop crisply the exact instant you hear them).
+- Add a sleek, compact **Live Sync Nudge Bar** directly visible in the `AI Captions` tab AND `Edit Words` tab:
+  - Quick tap buttons: **`-100ms`**, **`-25ms`**, live readout pill (`Sync: -50ms`), **`+25ms`**, **`+100ms`**, and **`Reset`** — updates captions **live in real time while the video plays** without pausing!
+- Keep a clean per-word `±50ms` nudge inside **Edit Words** so any individual word can be fine-tuned to perfection.
+
+Verify zero TypeScript errors, zero audio/video drift on cut clips where `trimStart > 0`, and razor-sharp caption sync in both preview and exported 1080p MP4.
